@@ -1,5 +1,6 @@
 
 #define IMGUI_DEFINE_MATH_OPERATORS
+
 #include <imgui.h>
 #include <imgui_impl_sdl2.h>
 #include <imgui_impl_opengl3.h>
@@ -13,6 +14,11 @@
 #include <SDL_opengles2.h>
 #else
 #include <SDL_opengl.h>
+#endif
+
+#ifndef GL_FRAMEBUFFER
+#define GL_FRAMEBUFFER 0x8D40
+#define GL_COLOR_ATTACHMENT0 0x8CE0
 #endif
 
 #include <stdio.h>
@@ -40,7 +46,7 @@ void CreateNodesGrid(ImGui::ImGuiNodes& imguiNodes, int n, int rowLength = 10)
         {
 
             ImGui::ImGuiNodesNode* prevNode = imguiNodes.nodes_.back();
-            
+
             ImGui::ImGuiNodesConnectionPair conn; // = ImGuiNodesConnectionPair();
             conn.input = node->inputs_[0];
             conn.output = prevNode->outputs_[0];
@@ -153,80 +159,151 @@ int main(int, char**)
     ImGui_ImplSDL2_InitForOpenGL(window, gl_context);
     ImGui_ImplOpenGL3_Init(glsl_version);
 
+    // After ImGui_ImplOpenGL3_Init(glsl_version);
+    typedef void (*PFNGLGENFRAMEBUFFERSPROC)(GLsizei, GLuint*);
+    typedef void (*PFNGLBINDFRAMEBUFFERPROC)(GLenum, GLuint);
+    typedef void (*PFNGLFRAMEBUFFERTEXTURE2DPROC)(GLenum, GLenum, GLenum, GLuint, GLint);
+
+    auto glGenFramebuffers = (PFNGLGENFRAMEBUFFERSPROC)SDL_GL_GetProcAddress("glGenFramebuffers");
+    auto glBindFramebuffer = (PFNGLBINDFRAMEBUFFERPROC)SDL_GL_GetProcAddress("glBindFramebuffer");
+    auto glFramebufferTexture2D = (PFNGLFRAMEBUFFERTEXTURE2DPROC)SDL_GL_GetProcAddress("glFramebufferTexture2D");
+
+    //Setup Render Target optimization
+    int width = 4096;
+    int height = 2160;
+    GLuint fbo, texture;
+    glGenFramebuffers(1, &fbo);
+    glGenTextures(1, &texture);
+
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_SRGB8_ALPHA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL); //
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+
     ImVec4 clear_color = ImVec4(0.45f, 0.55f, 0.60f, 1.00f);
 
     static ImGui::ImGuiNodes imguiNodes;
     //std::vector<ImGui::ImGuiNodesNode> nodesLinear;  // Not pointers!
     bool nodeSetup = false;
+    bool nodesDirty = true;
     // Main loop
     bool done = false;
     std::vector<float> extent;
     while (!done)
     {
+
+        // Get actual window size
+        int window_width, window_height;
+        SDL_GetWindowSize(window, &window_width, &window_height);
+
+        // Resize FBO texture if needed
+        if (width != window_width || height != window_height) {
+            width = window_width;
+            height = window_height;
+            glBindTexture(GL_TEXTURE_2D, texture);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_SRGB8_ALPHA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+        }
+
         SDL_Event event;
-        while (SDL_PollEvent(&event))
-        {
+        while (SDL_PollEvent(&event)) {
             ImGui_ImplSDL2_ProcessEvent(&event);
-            if (event.type == SDL_QUIT)
-                done = true;
-            if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_CLOSE &&
-                event.window.windowID == SDL_GetWindowID(window))
-                done = true;
+            if (event.type == SDL_QUIT) done = true;
         }
 
-        // Start the Dear ImGui frame
-        ImGui_ImplOpenGL3_NewFrame();
-        ImGui_ImplSDL2_NewFrame();
-        ImGui::NewFrame();
+        if (nodesDirty) {
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+            glViewport(0, 0, width, height);
+            ImVec4 bg = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
+            glClearColor(bg.x, bg.y, bg.z, bg.w);
+            glClear(GL_COLOR_BUFFER_BIT);
 
-        if (!nodeSetup)
-        {
-            //Setup Nodes
-            //CreateNodesGrid(imguiNodes, 200000, 400);
-            //nodesLinear.resize(1000000);
-            //for (int i = 0; i < 1000000; ++i) {
-            //    nodesLinear[i].BuildNodeGeometry(ImVec2(100, 100), ImVec2(100, 100));
-            //    int row = i / 1000;
-            //    int col = i % 1000;
-            //
-            //    // Position nodes spaced by 200 units horizontally and 100 units vertically, adjusted by scale
-            //    ImVec2 position = ImVec2(col * 200.f, row * 100.f) / imguiNodes.scale_;
-            //    nodesLinear[i].area_name_.Translate(position);
-            //    nodesLinear[i].area_node_.Translate(position);
-            //    // Store pointers to linearArray elements
-            //
-            //    imguiNodes.nodes_.push_back(&nodesLinear[i]);
-            //}
-            CreateNodesGrid(imguiNodes, 200000, 150);
-            nodeSetup = true;
-            imguiNodes.Update();
-        }
+            ImGui_ImplOpenGL3_NewFrame();
+            ImGui_ImplSDL2_NewFrame();
+            ImGui::NewFrame();
 
-        if (ImGui::Begin("Node Editor")) {
-            
+            // Set display size to FBO size
+            ImGui::GetIO().DisplaySize = ImVec2((float)width, (float)height);
+
+            if (!nodeSetup) {
+                CreateNodesGrid(imguiNodes, 20000, 150);
+                nodeSetup = true;
+            }
+
+            // Create fullscreen window for nodes
+            ImGui::SetNextWindowPos(ImVec2(0, 0));
+            ImGui::SetNextWindowSize(ImVec2((float)width, (float)height));
+            ImGui::Begin("##NodeRender", nullptr,
+                ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
+                ImGuiWindowFlags_NoBackground);
+
             imguiNodes.ProcessNodes();
             imguiNodes.ProcessContextMenu();
             imguiNodes.Update();
-        }
-        ImGui::GetIO().ConfigWindowsMoveFromTitleBarOnly = true;
 
-        ImGui::End();   
+            ImGui::End();
+            ImGui::Render();
+            ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            nodesDirty = false;
+
+        }
+
+        // Render UI showing the cached texture
+        ImGui_ImplOpenGL3_NewFrame();
+        ImGui_ImplSDL2_NewFrame();
+        ImGui::NewFrame();
+        ImGui::GetIO().DisplaySize = ImVec2((float)window_width, (float)window_height);
+        static bool isDraggingNodes = false;  // To make sure we dont mark nodesDirty if drag started outside of Node Editor image.
+
+        ImGui::Begin("Node Editor");
+        ImGui::Image((void*)(intptr_t)texture, ImVec2(width, height), ImVec2(0, 1), ImVec2(1, 0)); // OpenGL textures have origin at bottom-left, ImGui at top-left
+
+        // Mark start of node interaction
+        if (ImGui::IsItemHovered()) {
+            if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
+                ImGui::IsMouseClicked(ImGuiMouseButton_Right) ||
+                ImGui::IsMouseClicked(ImGuiMouseButton_Middle)) {
+                isDraggingNodes = true;
+                nodesDirty = true;
+            }
+            if (ImGui::GetIO().MouseWheel != 0.0f) {
+                nodesDirty = true;
+            }
+        }
+
+        // Continue marking dirty while dragging nodes
+        if (isDraggingNodes) {
+            if (ImGui::IsMouseDragging(ImGuiMouseButton_Left) ||
+                ImGui::IsMouseDragging(ImGuiMouseButton_Middle)) {
+                nodesDirty = true;
+            }
+            // Stop when mouse released
+            if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
+                !ImGui::IsMouseDown(ImGuiMouseButton_Middle)) {
+                isDraggingNodes = false;
+            }
+        }
+
+        ImGui::End();
 
         ImGui::Begin("FPS Counter");
         ImGui::Text("FPS: %.1f", ImGui::GetIO().Framerate);
         ImGui::End();
 
-        // Rendering
         ImGui::Render();
         glViewport(0, 0, (int)io.DisplaySize.x, (int)io.DisplaySize.y);
-        glClearColor(
-            clear_color.x * clear_color.w,
-            clear_color.y * clear_color.w,
-            clear_color.z * clear_color.w,
-            clear_color.w);
+        glClearColor(clear_color.x, clear_color.y, clear_color.z, clear_color.w);
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         SDL_GL_SwapWindow(window);
+
+
     }
 
     // Cleanup
