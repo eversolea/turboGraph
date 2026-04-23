@@ -1,0 +1,63 @@
+cmake_minimum_required(VERSION 3.10)
+project(MyImGuiProject)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# List ImGui source files
+set(IMGUI_SOURCES
+    imgui/imgui.cpp
+    imgui/imgui_draw.cpp
+    imgui/imgui_tables.cpp
+    imgui/imgui_widgets.cpp
+    imgui/backends/imgui_impl_sdl2.cpp
+    imgui/backends/imgui_impl_opengl3.cpp
+)
+
+# Add your main source file
+set(SOURCES
+    main.cpp
+    main_nodegraph.cpp
+    ${IMGUI_SOURCES}
+)
+
+# Uncomment ImDrawIdx line in imgui.h
+set(IMGUI_H_PATH "${CMAKE_CURRENT_SOURCE_DIR}/imgui/imconfig.h")
+file(READ ${IMGUI_H_PATH} IMGUI_H_CONTENT)
+string(REPLACE "//#define ImDrawIdx unsigned int" "#define ImDrawIdx unsigned int" IMGUI_H_CONTENT "${IMGUI_H_CONTENT}
+")
+file(WRITE ${IMGUI_H_PATH} "${IMGUI_H_CONTENT}")
+
+# Create executable
+add_executable(${PROJECT_NAME} ${SOURCES})
+
+# Include directories for ImGui and imnodes headers
+target_include_directories(${PROJECT_NAME} PRIVATE
+    imgui
+    imgui/backends
+)
+
+#Take care of dependincies SDL2 (for timing) and OpenGL backend
+find_package(OpenGL REQUIRED)
+target_include_directories(${PROJECT_NAME} PRIVATE sdl2/include)
+target_link_libraries(${PROJECT_NAME} PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/sdl2/lib/x64/SDL2.lib"
+    "${CMAKE_CURRENT_SOURCE_DIR}/sdl2/lib/x64/SDL2main.lib"
+    OpenGL::GL
+)
+
+add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    "${CMAKE_CURRENT_SOURCE_DIR}/sdl2/lib/x64/SDL2.dll"
+    $<TARGET_FILE_DIR:${PROJECT_NAME}>
+)
+add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    "${CMAKE_CURRENT_SOURCE_DIR}/sdl2/lib/x64/SDL3.dll"
+    $<TARGET_FILE_DIR:${PROJECT_NAME}>
+)
+
+# If you use additional dependencies (e.g., OpenGL, GLFW), link them here.
+# For example:
+# find_package(OpenGL REQUIRED)
+# target_link_libraries(${PROJECT_NAME} PRIVATE OpenGL::GL)
