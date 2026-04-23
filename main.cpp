@@ -23,6 +23,25 @@
 
 #include <stdio.h>
 #include <vector>
+#include <limits>
+
+
+// Calculate bounding box of all nodes
+ImVec2 CalculateNodesBounds(const ImGui::ImGuiNodes& imguiNodes, ImVec2& outMin, ImVec2& outMax)
+{
+    outMin = ImVec2(std::numeric_limits<float>::max(), std::numeric_limits<float>::max());
+    outMax = ImVec2(std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest());
+
+    for (const auto* node : imguiNodes.nodes_)
+    {
+        outMin.x = ImMin(outMin.x, node->area_node_.Min.x);
+        outMin.y = ImMin(outMin.y, node->area_node_.Min.y);
+        outMax.x = ImMax(outMax.x, node->area_node_.Max.x);
+        outMax.y = ImMax(outMax.y, node->area_node_.Max.y);
+    }
+
+    return ImVec2(outMax.x - outMin.x, outMax.y - outMin.y); // Return size
+}
 
 
 void CreateNodesGrid(ImGui::ImGuiNodes& imguiNodes, int n, int rowLength = 10)
@@ -163,10 +182,12 @@ int main(int, char**)
     typedef void (*PFNGLGENFRAMEBUFFERSPROC)(GLsizei, GLuint*);
     typedef void (*PFNGLBINDFRAMEBUFFERPROC)(GLenum, GLuint);
     typedef void (*PFNGLFRAMEBUFFERTEXTURE2DPROC)(GLenum, GLenum, GLenum, GLuint, GLint);
+    typedef GLenum(*PFNGLCHECKFRAMEBUFFERSTATUSPROC)(GLenum);
 
     auto glGenFramebuffers = (PFNGLGENFRAMEBUFFERSPROC)SDL_GL_GetProcAddress("glGenFramebuffers");
     auto glBindFramebuffer = (PFNGLBINDFRAMEBUFFERPROC)SDL_GL_GetProcAddress("glBindFramebuffer");
     auto glFramebufferTexture2D = (PFNGLFRAMEBUFFERTEXTURE2DPROC)SDL_GL_GetProcAddress("glFramebufferTexture2D");
+    auto glCheckFramebufferStatus = (PFNGLCHECKFRAMEBUFFERSTATUSPROC)SDL_GL_GetProcAddress("glCheckFramebufferStatus");
 
     //Setup Render Target optimization
     int width = 4096;
@@ -179,6 +200,8 @@ int main(int, char**)
     glTexImage2D(GL_TEXTURE_2D, 0, GL_SRGB8_ALPHA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL); //
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); // Prevent horizontal tiling
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE); // Prevent vertical tiling
 
     glBindFramebuffer(GL_FRAMEBUFFER, fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
@@ -197,18 +220,9 @@ int main(int, char**)
 
     while (!done)
     {
-
-        // Get actual window size
+        // Get actual window size for UI rendering (not FBO)
         int window_width, window_height;
         SDL_GetWindowSize(window, &window_width, &window_height);
-
-        // Resize FBO texture if needed
-        if (width != window_width || height != window_height) {
-            width = window_width;
-            height = window_height;
-            glBindTexture(GL_TEXTURE_2D, texture);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_SRGB8_ALPHA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-        }
 
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
@@ -217,23 +231,72 @@ int main(int, char**)
         }
 
         if (nodesDirty) {
+            //Imgui new frame allows fonts to work properly (createnodesgrid requires this - we should refactor this out sometime)
+            ImGui_ImplOpenGL3_NewFrame();
+            ImGui_ImplSDL2_NewFrame();
+
+            // Set DisplaySize to FBO size BEFORE ImGui::NewFrame (backend NewFrame resets it to window size)
+            ImGui::GetIO().DisplaySize = ImVec2((float)width, (float)height);
+
+            ImGui::NewFrame();
+
+            if (!nodeSetup) {
+                CreateNodesGrid(imguiNodes, 5000, 70);
+
+                // Calculate bounding box of all nodes
+                ImVec2 boundsMin, boundsMax;
+                ImVec2 boundsSize = CalculateNodesBounds(imguiNodes, boundsMin, boundsMax);
+
+                printf("Bounds: Min(%.1f, %.1f) Max(%.1f, %.1f) Size(%.1f, %.1f)\n",
+                 boundsMin.x, boundsMin.y, boundsMax.x, boundsMax.y, boundsSize.x, boundsSize.y);
+
+                // Offset all nodes so they start at (0,0) instead of boundsMin
+                ImVec2 offset = ImVec2(0, 0) - boundsMin;
+                for (auto* node : imguiNodes.nodes_) {
+                    node->TranslateNode(offset);
+                }
+                printf("Offset all nodes by (%.1f, %.1f) to start at origin\n", offset.x, offset.y);
+
+                // Resize FBO to fit all nodes
+                width = (int)boundsSize.x;
+                height = (int)boundsSize.y;
+                glBindTexture(GL_TEXTURE_2D, texture);
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_SRGB8_ALPHA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+
+                // Re-set texture parameters after resize
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+                // Re-attach texture to FBO (required after resizing)
+                glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+
+                // Check FBO status
+                GLenum fboStatus = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+                if (fboStatus != GL_FRAMEBUFFER_COMPLETE) {
+                    printf("ERROR: FBO incomplete after resize! Status: 0x%X\n", fboStatus);
+                    printf("Texture size may exceed GPU limits (%.1f MB)\n",
+                           (width * height * 4.0f) / (1024.0f * 1024.0f));
+                } else {
+                    printf("FBO resized successfully to %dx%d to fit %d nodes (%.1f MB)\n",
+                           width, height, (int)imguiNodes.nodes_.size(),
+                           (width * height * 4.0f) / (1024.0f * 1024.0f));
+                }
+
+                nodeSetup = true;
+            }
+
+            // Bind FBO and setup viewport (after potential resize)
             glBindFramebuffer(GL_FRAMEBUFFER, fbo);
             glViewport(0, 0, width, height);
             ImVec4 bg = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
             glClearColor(bg.x, bg.y, bg.z, bg.w);
             glClear(GL_COLOR_BUFFER_BIT);
 
-            ImGui_ImplOpenGL3_NewFrame();
-            ImGui_ImplSDL2_NewFrame();
-            ImGui::NewFrame();
-
             // Set display size to FBO size
             ImGui::GetIO().DisplaySize = ImVec2((float)width, (float)height);
-
-            if (!nodeSetup) {
-                CreateNodesGrid(imguiNodes, 20000, 150);
-                nodeSetup = true;
-            }
 
             // Create fullscreen window for nodes
             ImGui::SetNextWindowPos(ImVec2(0, 0));
@@ -260,38 +323,96 @@ int main(int, char**)
         ImGui_ImplSDL2_NewFrame();
         ImGui::NewFrame();
         ImGui::GetIO().DisplaySize = ImVec2((float)window_width, (float)window_height);
-        static bool isDraggingNodes = false;  // To make sure we dont mark nodesDirty if drag started outside of Node Editor image.
+
+        // Camera transform state (pan and zoom)
+        static ImVec2 cameraOffset = ImVec2(0.0f, 0.0f); // Pan offset in texture space
+        static float cameraZoom = 1.0f; // Zoom level (1.0 = no zoom)
 
         ImGui::Begin("Node Editor");
 
         ImVec2 regionAvail = ImGui::GetContentRegionAvail();
-        // OpenGL textures have origin at bottom - left, ImGui at top - left
-        ImGui::Image((void*)(intptr_t)texture, regionAvail, ImVec2(0, 1), ImVec2(1, 0));
+
+        // Calculate UV coordinates based on camera transform
+        // UV range shows what portion of the FBO texture to display
+        ImVec2 uv0 = ImVec2(0.0f, 1.0f); // Top-left (OpenGL bottom-left)
+        ImVec2 uv1 = ImVec2(1.0f, 0.0f); // Bottom-right (OpenGL top-right)
+     
+        // Apply camera offset (pan) - normalized to [0,1] texture space
+        float uvOffsetX = cameraOffset.x / (float)width;
+        float uvOffsetY = cameraOffset.y / (float)height;
+        uv0.x += uvOffsetX;
+        uv0.y -= uvOffsetY; // Y is flipped
+        uv1.x += uvOffsetX;
+        uv1.y -= uvOffsetY;
+     
+        printf("Camera using width=%d, height=%d for UV calc\n", width, height);
+
+        // Apply camera zoom - zoom in means smaller UV range
+        float uvWidth = (uv1.x - uv0.x) / cameraZoom;
+        float uvHeight = (uv0.y - uv1.y) / cameraZoom; // Y is flipped
+        uv1.x = uv0.x + uvWidth;
+        uv1.y = uv0.y - uvHeight;
+     
+        ImGui::Image((void*)(intptr_t)texture, regionAvail, uv0, uv1);
+     
+        // Handle pan (middle mouse drag)
+        if (ImGui::IsItemHovered() && ImGui::IsMouseDragging(ImGuiMouseButton_Middle)) {
+            ImVec2 mouseDelta = ImGui::GetIO().MouseDelta;
+            // Scale mouse delta by zoom (more zoomed = faster pan in texture space)
+            cameraOffset.x -= mouseDelta.x / cameraZoom;
+            cameraOffset.y -= mouseDelta.y / cameraZoom;
+        }
+     
+        // Handle zoom (mouse wheel)
+        if (ImGui::IsItemHovered() && ImGui::GetIO().MouseWheel != 0.0f) {
+            float zoomDelta = ImGui::GetIO().MouseWheel * 0.1f;
+            float oldZoom = cameraZoom;
+            cameraZoom *= (1.0f + zoomDelta);
+            // When zoomed out at 1.0f, we can see the entire texture - don't allow zooming past that
+            cameraZoom = ImMax(1.0f, ImMin(cameraZoom, 10.0f)); // Clamp zoom [1.0x, 10x]
+     
+            // Zoom towards mouse cursor position (keep point under cursor stationary)
+            ImVec2 mousePos = ImGui::GetIO().MousePos;
+            ImVec2 windowPos = ImGui::GetWindowPos();
+            ImVec2 contentMin = ImGui::GetWindowContentRegionMin();
+            ImVec2 localMousePos = ImVec2(
+                mousePos.x - windowPos.x - contentMin.x,
+                mousePos.y - windowPos.y - contentMin.y
+            );
+     
+            // Calculate mouse position in normalized texture coordinates [0,1]
+            ImVec2 mouseUV = ImVec2(
+                localMousePos.x / regionAvail.x,
+                localMousePos.y / regionAvail.y
+            );
+     
+            // Adjust camera offset to keep point under cursor fixed
+            float zoomRatio = cameraZoom / oldZoom - 1.0f;
+            cameraOffset.x += mouseUV.x * (float)width * zoomRatio / cameraZoom;
+            cameraOffset.y += mouseUV.y * (float)height * zoomRatio / cameraZoom;
+        }
+     
+        // Clamp camera bounds to prevent panning/zooming outside texture
+        // Calculate visible texture size in texture space based on zoom
+        float visibleWidth = (float)width / cameraZoom;
+        float visibleHeight = (float)height / cameraZoom;
+        
+        // Clamp offset so we never show outside [0, 0] to [width, height]
+        // When zoomed out (zoom < 1), prevent showing past edges
+        // When zoomed in (zoom > 1), allow panning but don't go past edges
+        float maxOffsetX = ImMax(0.0f, (float)width - visibleWidth);
+        float maxOffsetY = ImMax(0.0f, (float)height - visibleHeight);
+        
+        cameraOffset.x = ImClamp(cameraOffset.x, 0.0f, maxOffsetX);
+        cameraOffset.y = ImClamp(cameraOffset.y, 0.0f, maxOffsetY);
+        // Mark dirty only when nodes need re-rendering (not for pan/zoom anymore)
 
         
         // Mark start of node interaction
         if (ImGui::IsItemHovered()) {
             if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
-                ImGui::IsMouseClicked(ImGuiMouseButton_Right) ||
-                ImGui::IsMouseClicked(ImGuiMouseButton_Middle)) {
-                isDraggingNodes = true;
+                ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
                 nodesDirty = true;
-            }
-            if (ImGui::GetIO().MouseWheel != 0.0f) {
-                nodesDirty = true;
-            }
-        }
-
-        // Continue marking dirty while dragging nodes
-        if (isDraggingNodes) {
-            if (ImGui::IsMouseDragging(ImGuiMouseButton_Left) ||
-                ImGui::IsMouseDragging(ImGuiMouseButton_Middle)) {
-                nodesDirty = true;
-            }
-            // Stop when mouse released
-            if (!ImGui::IsMouseDown(ImGuiMouseButton_Left) &&
-                !ImGui::IsMouseDown(ImGuiMouseButton_Middle)) {
-                isDraggingNodes = false;
             }
         }
 
@@ -302,6 +423,14 @@ int main(int, char**)
         ImGui::End();
 
         ImGui::Render();
+
+        
+        // Debug: Check what DisplaySize was used for rendering
+        ImVec2 renderDisplaySize = ImGui::GetIO().DisplaySize;
+        printf("Rendering to FBO with DisplaySize: %.0f x %.0f (FBO actual: %d x %d)\n",
+        renderDisplaySize.x, renderDisplaySize.y, width, height);
+ 
+
         glViewport(0, 0, (int)io.DisplaySize.x, (int)io.DisplaySize.y);
         glClearColor(clear_color.x, clear_color.y, clear_color.z, clear_color.w);
         glClear(GL_COLOR_BUFFER_BIT);
