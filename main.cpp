@@ -194,6 +194,7 @@ int main(int, char**)
     // Main loop
     bool done = false;
     std::vector<float> extent;
+
     while (!done)
     {
 
@@ -262,8 +263,12 @@ int main(int, char**)
         static bool isDraggingNodes = false;  // To make sure we dont mark nodesDirty if drag started outside of Node Editor image.
 
         ImGui::Begin("Node Editor");
-        ImGui::Image((void*)(intptr_t)texture, ImVec2(width, height), ImVec2(0, 1), ImVec2(1, 0)); // OpenGL textures have origin at bottom-left, ImGui at top-left
 
+        ImVec2 regionAvail = ImGui::GetContentRegionAvail();
+        // OpenGL textures have origin at bottom - left, ImGui at top - left
+        ImGui::Image((void*)(intptr_t)texture, regionAvail, ImVec2(0, 1), ImVec2(1, 0));
+
+        
         // Mark start of node interaction
         if (ImGui::IsItemHovered()) {
             if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
