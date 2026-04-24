@@ -24,6 +24,7 @@
 #include <stdio.h>
 #include <vector>
 #include <limits>
+#include "TileCache.h"
 
 
 // Calculate bounding box of all nodes
@@ -189,24 +190,29 @@ int main(int, char**)
     auto glFramebufferTexture2D = (PFNGLFRAMEBUFFERTEXTURE2DPROC)SDL_GL_GetProcAddress("glFramebufferTexture2D");
     auto glCheckFramebufferStatus = (PFNGLCHECKFRAMEBUFFERSTATUSPROC)SDL_GL_GetProcAddress("glCheckFramebufferStatus");
 
-    //Setup Render Target optimization
-    int width = 13937; //Width/Height hardcoded right now but in future we will get this info from ai model profiler backend
-    int height = 7243;
-    GLuint fbo, texture;
-    glGenFramebuffers(1, &fbo);
-    glGenTextures(1, &texture);
+    // Setup Tile Cache for rendering (replaces single FBO)
+    TileCache tileCache;
+    tileCache.Initialize(SDL_GL_GetProcAddress);
 
-    glBindTexture(GL_TEXTURE_2D, texture);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_SRGB8_ALPHA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL); //
+    // Node graph world space dimensions (calculated from node bounds later)
+    int width = 13937;
+    int height = 7243;
+
+    // Display FBO: composite tiles onto this for final display
+    GLuint displayFbo, displayTexture;
+    glGenFramebuffers(1, &displayFbo);
+    glGenTextures(1, &displayTexture);
+
+    glBindTexture(GL_TEXTURE_2D, displayTexture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_SRGB8_ALPHA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE); // Prevent horizontal tiling
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE); // Prevent vertical tiling
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
-    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, displayFbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, displayTexture, 0);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
-
 
     ImVec4 clear_color = ImVec4(0.45f, 0.55f, 0.60f, 1.00f);
 
@@ -230,107 +236,168 @@ int main(int, char**)
             if (event.type == SDL_QUIT) done = true;
         }
 
-        if (nodesDirty) {
-            //Imgui new frame allows fonts to work properly (createnodesgrid requires this - we should refactor this out sometime)
+        // Camera state (declared here so visible tiles can be calculated)
+        static ImVec2 cameraOffset = ImVec2(0.0f, 0.0f);
+        static float cameraZoom = 1.0f;
+
+        // Track Node Editor window size from previous frame for tile visibility
+        static ImVec2 nodeEditorSize = ImVec2((float)window_width, (float)window_height);
+
+        // Node setup (first frame only)
+        if (!nodeSetup) {
+            // Need ImGui context for font system during node creation
             ImGui_ImplOpenGL3_NewFrame();
             ImGui_ImplSDL2_NewFrame();
-
-            // Set DisplaySize (size of the imgui Frame buffer) to FBO size BEFORE ImGui::NewFrame (backend NewFrame resets it to window size)
-            ImGui::GetIO().DisplaySize = ImVec2((float)width, (float)height);
-
             ImGui::NewFrame();
 
-            if (!nodeSetup) {
-                CreateNodesGrid(imguiNodes, 5000, 70);
+            CreateNodesGrid(imguiNodes, 5000, 70);
 
-                // Calculate bounding box of all nodes
-                ImVec2 boundsMin, boundsMax;
-                ImVec2 boundsSize = CalculateNodesBounds(imguiNodes, boundsMin, boundsMax);
+            // Calculate bounding box of all nodes
+            ImVec2 boundsMin, boundsMax;
+            ImVec2 boundsSize = CalculateNodesBounds(imguiNodes, boundsMin, boundsMax);
 
-                printf("Bounds: Min(%.1f, %.1f) Max(%.1f, %.1f) Size(%.1f, %.1f)\n",
-                 boundsMin.x, boundsMin.y, boundsMax.x, boundsMax.y, boundsSize.x, boundsSize.y);
+            printf("Bounds: Min(%.1f, %.1f) Max(%.1f, %.1f) Size(%.1f, %.1f)\n",
+                boundsMin.x, boundsMin.y, boundsMax.x, boundsMax.y, boundsSize.x, boundsSize.y);
 
-                // Offset all nodes so they start at (0,0) instead of boundsMin
-                ImVec2 offset = ImVec2(0, 0) - boundsMin;
-                for (auto* node : imguiNodes.nodes_) {
-                    node->TranslateNode(offset);
-                }
-                printf("Offset all nodes by (%.1f, %.1f) to start at origin\n", offset.x, offset.y);
+            // Offset all nodes so they start at (0,0)
+            ImVec2 offset = ImVec2(0, 0) - boundsMin;
+            for (auto* node : imguiNodes.nodes_) {
+                node->TranslateNode(offset);
+            }
+            printf("Offset all nodes by (%.1f, %.1f) to start at origin\n", offset.x, offset.y);
 
-                // Resize FBO to fit all nodes
-                width = (int)boundsSize.x;
-                height = (int)boundsSize.y;
-                glBindTexture(GL_TEXTURE_2D, texture);
-                glTexImage2D(GL_TEXTURE_2D, 0, GL_SRGB8_ALPHA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+            // Update world size
+            width = (int)boundsSize.x;
+            height = (int)boundsSize.y;
 
-                // Re-set texture parameters after resize
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            // Resize display FBO to match world size
+            glBindTexture(GL_TEXTURE_2D, displayTexture);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_SRGB8_ALPHA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
-                // Re-attach texture to FBO (required after resizing)
-                glBindFramebuffer(GL_FRAMEBUFFER, fbo);
-                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+            glBindFramebuffer(GL_FRAMEBUFFER, displayFbo);
+            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, displayTexture, 0);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
-                // Check FBO status
-                GLenum fboStatus = glCheckFramebufferStatus(GL_FRAMEBUFFER);
-                if (fboStatus != GL_FRAMEBUFFER_COMPLETE) {
-                    printf("ERROR: FBO incomplete after resize! Status: 0x%X\n", fboStatus);
-                    printf("Texture size may exceed GPU limits (%.1f MB)\n",
-                           (width * height * 4.0f) / (1024.0f * 1024.0f));
-                } else {
-                    printf("FBO resized successfully to %dx%d to fit %d nodes (%.1f MB)\n",
-                           width, height, (int)imguiNodes.nodes_.size(),
-                           (width * height * 4.0f) / (1024.0f * 1024.0f));
-                }
+            printf("World size: %dx%d (%.1f MB)\n", width, height,
+                   (width * height * 4.0f) / (1024.0f * 1024.0f));
 
-                nodeSetup = true;
+            // Mark all tiles dirty for initial render
+            tileCache.MarkAllDirty();
+
+            ImGui::EndFrame();
+            nodeSetup = true;
+            nodesDirty = true;
+        }
+
+        // Calculate visible tiles based on camera (using previous frame's Node Editor size)
+        ImVec2 worldSize = ImVec2((float)width, (float)height);
+        std::vector<Tile*> visibleTiles = tileCache.GetVisibleTiles(cameraOffset, cameraZoom, nodeEditorSize, worldSize);
+
+        // Render dirty tiles
+        if (nodesDirty) {
+            ImVec4 bg = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
+
+            for (Tile* tile : visibleTiles) {
+                if (!tile->isDirty) continue;
+
+                // Start ImGui frame for this tile
+                ImGui_ImplOpenGL3_NewFrame();
+                ImGui_ImplSDL2_NewFrame();
+
+                // Set DisplaySize to tile size BEFORE NewFrame
+                ImGui::GetIO().DisplaySize = ImVec2((float)TileCache::TILE_SIZE, (float)TileCache::TILE_SIZE);
+
+                ImGui::NewFrame();
+
+                // Bind tile FBO and clear
+                glBindFramebuffer(GL_FRAMEBUFFER, tile->fbo);
+                glViewport(0, 0, TileCache::TILE_SIZE, TileCache::TILE_SIZE);
+                glClearColor(bg.x, bg.y, bg.z, bg.w);
+                glClear(GL_COLOR_BUFFER_BIT);
+
+                // Create fullscreen window for rendering
+                ImGui::SetNextWindowPos(ImVec2(0, 0));
+                ImGui::SetNextWindowSize(ImVec2((float)TileCache::TILE_SIZE, (float)TileCache::TILE_SIZE));
+                ImGui::Begin("##TileRender", nullptr,
+                    ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                    ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
+                    ImGuiWindowFlags_NoBackground);
+
+                // Temporarily adjust scroll_ to position nodes for this tile
+                // NOTE: scroll_ is not just for mouse scrolling - it's the pan offset used in the
+                // rendering transform: screen_pos = (world_pos * scale) + pos + scroll_
+                // By setting scroll_ = -tile.worldBounds.Min, we translate the tile's world space
+                // region to render at (0,0) in the tile FBO. This reuses existing rendering code
+                // without modifications to ProcessNodes().
+                ImVec2 oldScroll = imguiNodes.scroll_;
+                imguiNodes.scroll_ = -tile->worldBounds.Min;
+
+                imguiNodes.ProcessNodes();
+                imguiNodes.ProcessContextMenu();
+                imguiNodes.Update();
+
+                // Restore scroll state
+                imguiNodes.scroll_ = oldScroll;
+
+                ImGui::End();
+                ImGui::Render();
+                ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+
+                tile->isDirty = false;
             }
 
-            // Bind FBO and setup viewport (after potential resize)
-            glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+            // Composite tiles onto display FBO
+            glBindFramebuffer(GL_FRAMEBUFFER, displayFbo);
             glViewport(0, 0, width, height);
-            ImVec4 bg = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
             glClearColor(bg.x, bg.y, bg.z, bg.w);
             glClear(GL_COLOR_BUFFER_BIT);
 
-            // Set display size to FBO size
+            // Start ImGui frame for compositing
+            ImGui_ImplOpenGL3_NewFrame();
+            ImGui_ImplSDL2_NewFrame();
             ImGui::GetIO().DisplaySize = ImVec2((float)width, (float)height);
+            ImGui::NewFrame();
 
-            // Create fullscreen window for nodes
-            ImGui::SetNextWindowPos(ImVec2(0, 0));
-            ImGui::SetNextWindowSize(ImVec2((float)width, (float)height));
-            ImGui::Begin("##NodeRender", nullptr,
-                ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
-                ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
-                ImGuiWindowFlags_NoBackground);
+            ImDrawList* drawList = ImGui::GetBackgroundDrawList();
+            for (Tile* tile : visibleTiles) {
+                // Tile textures use ImGui coords (origin top-left)
+                ImVec2 tileMin = tile->worldBounds.Min;
+                ImVec2 tileMax = tile->worldBounds.Max;
 
-            imguiNodes.ProcessNodes();
-            imguiNodes.ProcessContextMenu();
-            imguiNodes.Update();
+                drawList->AddImage((void*)(intptr_t)tile->texture, tileMin, tileMax);
+            }
 
-            ImGui::End();
             ImGui::Render();
             ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
-            nodesDirty = false;
 
+            // Evict old tiles if over memory limit
+            tileCache.EvictLRU();
+
+            printf("Rendered %d tiles (%d allocated total)\n",
+                   (int)visibleTiles.size(), tileCache.GetAllocatedTileCount());
+
+            nodesDirty = false;
         }
 
-        // Render UI showing the cached texture
+        // Render UI showing the cached display texture
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplSDL2_NewFrame();
         ImGui::NewFrame();
         ImGui::GetIO().DisplaySize = ImVec2((float)window_width, (float)window_height);
 
-        // Camera transform state (pan and zoom)
-        static ImVec2 cameraOffset = ImVec2(0.0f, 0.0f); // Pan offset in texture space
-        static float cameraZoom = 1.0f; // Zoom level (1.0 = no zoom)
-
         ImGui::Begin("Node Editor");
 
         ImVec2 regionAvail = ImGui::GetContentRegionAvail();
+
+        // Update Node Editor size for next frame's tile visibility calculation
+        nodeEditorSize = regionAvail;
 
         // Calculate UV coordinates based on camera transform
         // UV range shows what portion of the FBO texture to display
@@ -354,7 +421,7 @@ int main(int, char**)
         uv1.x = uv0.x + uvWidth;
         uv1.y = uv0.y - uvHeight;
      
-        ImGui::Image((void*)(intptr_t)texture, regionAvail, uv0, uv1);
+        ImGui::Image((void*)(intptr_t)displayTexture, regionAvail, uv0, uv1);
      
         // Handle pan (Right mouse drag)
         if (ImGui::IsItemHovered() && ImGui::IsMouseDragging(ImGuiMouseButton_Right)) {
@@ -406,13 +473,39 @@ int main(int, char**)
         
         cameraOffset.x = ImClamp(cameraOffset.x, 0.0f, maxOffsetX);
         cameraOffset.y = ImClamp(cameraOffset.y, 0.0f, maxOffsetY);
-        // Mark dirty only when nodes need re-rendering (not for pan/zoom anymore)
 
-        
-        // Mark start of node interaction
+        // Track camera changes to mark tiles dirty when panning across tile boundaries
+        static ImVec2 lastCameraOffset = cameraOffset;
+        static float lastCameraZoom = cameraZoom;
+        static std::vector<Tile*> lastVisibleTiles;
+
+        bool cameraChanged = (cameraOffset.x != lastCameraOffset.x ||
+                              cameraOffset.y != lastCameraOffset.y ||
+                              cameraZoom != lastCameraZoom);
+
+        if (cameraChanged) {
+            // Check if new tiles became visible
+            for (Tile* tile : visibleTiles) {
+                bool wasVisible = (std::find(lastVisibleTiles.begin(), lastVisibleTiles.end(), tile) != lastVisibleTiles.end());
+                if (!wasVisible) {
+                    // New tile entered viewport - mark dirty
+                    tile->isDirty = true;
+                    nodesDirty = true;
+                }
+            }
+
+            lastCameraOffset = cameraOffset;
+            lastCameraZoom = cameraZoom;
+            lastVisibleTiles = visibleTiles;
+        }
+
+        // Mark dirty on mouse interaction
         if (ImGui::IsItemHovered()) {
-            if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) ||
-                ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+            if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                // Mark visible tiles dirty for interaction
+                for (Tile* tile : visibleTiles) {
+                    tile->isDirty = true;
+                }
                 nodesDirty = true;
             }
         }
