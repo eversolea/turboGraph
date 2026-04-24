@@ -190,8 +190,8 @@ int main(int, char**)
     auto glCheckFramebufferStatus = (PFNGLCHECKFRAMEBUFFERSTATUSPROC)SDL_GL_GetProcAddress("glCheckFramebufferStatus");
 
     //Setup Render Target optimization
-    int width = 4096;
-    int height = 2160;
+    int width = 13937; //Width/Height hardcoded right now but in future we will get this info from ai model profiler backend
+    int height = 7243;
     GLuint fbo, texture;
     glGenFramebuffers(1, &fbo);
     glGenTextures(1, &texture);
@@ -235,7 +235,7 @@ int main(int, char**)
             ImGui_ImplOpenGL3_NewFrame();
             ImGui_ImplSDL2_NewFrame();
 
-            // Set DisplaySize to FBO size BEFORE ImGui::NewFrame (backend NewFrame resets it to window size)
+            // Set DisplaySize (size of the imgui Frame buffer) to FBO size BEFORE ImGui::NewFrame (backend NewFrame resets it to window size)
             ImGui::GetIO().DisplaySize = ImVec2((float)width, (float)height);
 
             ImGui::NewFrame();
@@ -345,7 +345,8 @@ int main(int, char**)
         uv1.x += uvOffsetX;
         uv1.y -= uvOffsetY;
      
-        printf("Camera using width=%d, height=%d for UV calc\n", width, height);
+        //Debug
+        //printf("Camera using width=%d, height=%d for UV calc\n", width, height);
 
         // Apply camera zoom - zoom in means smaller UV range
         float uvWidth = (uv1.x - uv0.x) / cameraZoom;
@@ -355,9 +356,9 @@ int main(int, char**)
      
         ImGui::Image((void*)(intptr_t)texture, regionAvail, uv0, uv1);
      
-        // Handle pan (middle mouse drag)
-        if (ImGui::IsItemHovered() && ImGui::IsMouseDragging(ImGuiMouseButton_Middle)) {
-            ImVec2 mouseDelta = ImGui::GetIO().MouseDelta;
+        // Handle pan (Right mouse drag)
+        if (ImGui::IsItemHovered() && ImGui::IsMouseDragging(ImGuiMouseButton_Right)) {
+            ImVec2 mouseDelta = ImGui::GetIO().MouseDelta * 2;
             // Scale mouse delta by zoom (more zoomed = faster pan in texture space)
             cameraOffset.x -= mouseDelta.x / cameraZoom;
             cameraOffset.y -= mouseDelta.y / cameraZoom;
@@ -426,9 +427,8 @@ int main(int, char**)
 
         
         // Debug: Check what DisplaySize was used for rendering
-        ImVec2 renderDisplaySize = ImGui::GetIO().DisplaySize;
-        printf("Rendering to FBO with DisplaySize: %.0f x %.0f (FBO actual: %d x %d)\n",
-        renderDisplaySize.x, renderDisplaySize.y, width, height);
+        //ImVec2 renderDisplaySize = ImGui::GetIO().DisplaySize;
+        //printf("Rendering to FBO with DisplaySize: %.0f x %.0f (FBO actual: %d x %d)\n", renderDisplaySize.x, renderDisplaySize.y, width, height);
  
 
         glViewport(0, 0, (int)io.DisplaySize.x, (int)io.DisplaySize.y);
