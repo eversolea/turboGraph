@@ -370,7 +370,12 @@ int main(int, char**)
                 ImVec2 tileMin = tile->worldBounds.Min;
                 ImVec2 tileMax = tile->worldBounds.Max;
 
-                drawList->AddImage((void*)(intptr_t)tile->texture, tileMin, tileMax);
+                // FBO textures are upside-down (OpenGL origin is bottom-left, ImGui is top-left)
+                // Flip Y-axis UV coordinates when compositing
+                ImVec2 uv0 = ImVec2(0.0f, 1.0f);  // Top-left in ImGui = bottom-left in OpenGL
+                ImVec2 uv1 = ImVec2(1.0f, 0.0f);  // Bottom-right in ImGui = top-right in OpenGL
+
+                drawList->AddImage((void*)(intptr_t)tile->texture, tileMin, tileMax, uv0, uv1);
             }
 
             ImGui::Render();
