@@ -415,6 +415,8 @@ namespace ImGui
 		ImVec2 size_;
 		ImVec2 scroll_;
 		float scale_;
+		ImRect culling_rect_;  // Optional culling bounds in world space (empty = no culling)
+		bool disable_input_;   // Disable input/geometry updates (for tile rendering)
 
 		////////////////////////////////////////////////////////////////////////////////
 

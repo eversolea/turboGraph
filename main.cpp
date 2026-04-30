@@ -1,4 +1,7 @@
 
+//CURRENT ISSUES:
+//Tiles are made for nodes, but not edges. If edges are present, the tile should be drawn as well.
+
 #define IMGUI_DEFINE_MATH_OPERATORS
 
 #include <imgui.h>
@@ -198,6 +201,21 @@ int main(int, char**)
     int width = 13937;
     int height = 7243;
 
+    // Check GPU texture size limits
+    GLint maxTextureSize;
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTextureSize);
+    printf("GPU GL_MAX_TEXTURE_SIZE: %d\n", maxTextureSize);
+    printf("Requested display FBO: %dx%d\n", width, height);
+
+    if (width > maxTextureSize || height > maxTextureSize)
+    {
+        printf("ERROR: Display FBO size (%dx%d) exceeds GPU limit (%d)!\n",
+               width, height, maxTextureSize);
+        printf("Clamping to GPU limit...\n");
+        width = (width > maxTextureSize) ? maxTextureSize : width;
+        height = (height > maxTextureSize) ? maxTextureSize : height;
+    }
+
     // Display FBO: composite tiles onto this for final display
     GLuint displayFbo, displayTexture;
     glGenFramebuffers(1, &displayFbo);
@@ -250,7 +268,7 @@ int main(int, char**)
             ImGui_ImplSDL2_NewFrame();
             ImGui::NewFrame();
 
-            CreateNodesGrid(imguiNodes, 5000, 70);
+            CreateNodesGrid(imguiNodes, 12000, 80);
 
             // Calculate bounding box of all nodes
             ImVec2 boundsMin, boundsMax;
@@ -288,6 +306,10 @@ int main(int, char**)
             // Mark all tiles dirty for initial render
             tileCache.MarkAllDirty();
 
+            // Initialize culling rect to empty (no culling by default)
+            imguiNodes.culling_rect_ = ImRect();
+            imguiNodes.disable_input_ = false;
+
             ImGui::EndFrame();
             nodeSetup = true;
             nodesDirty = true;
@@ -319,38 +341,64 @@ int main(int, char**)
                 glClearColor(bg.x, bg.y, bg.z, bg.w);
                 glClear(GL_COLOR_BUFFER_BIT);
 
-                // Create fullscreen window for rendering
+                // Create fullscreen window for rendering (unique name per tile to avoid state contamination)
+                char windowName[64];
+                snprintf(windowName, sizeof(windowName), "##TileRender_%d_%d",
+                         (int)(tile->worldBounds.Min.x / TileCache::TILE_SIZE),
+                         (int)(tile->worldBounds.Min.y / TileCache::TILE_SIZE));
+
                 ImGui::SetNextWindowPos(ImVec2(0, 0));
                 ImGui::SetNextWindowSize(ImVec2((float)TileCache::TILE_SIZE, (float)TileCache::TILE_SIZE));
-                ImGui::Begin("##TileRender", nullptr,
+                ImGui::Begin(windowName, nullptr,
                     ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
                     ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
                     ImGuiWindowFlags_NoBackground);
 
-                // Temporarily adjust scroll_ to position nodes for this tile
-                // NOTE: scroll_ is not just for mouse scrolling - it's the pan offset used in the
-                // rendering transform: screen_pos = (world_pos * scale) + pos + scroll_
-                // By setting scroll_ = -tile.worldBounds.Min, we translate the tile's world space
-                // region to render at (0,0) in the tile FBO. This reuses existing rendering code
-                // without modifications to ProcessNodes().
+                // Temporarily adjust pos_, scroll_, scale_, culling_rect_, and disable input for this tile
+                // NOTE: Rendering transform is: screen_pos = (world_pos * scale) + pos_ + scroll_
+                // To render a tile at (0,0) at 1:1 scale: pos_=(0,0), scroll_=-tile.worldBounds.Min, scale_=1.0
+                ImVec2 oldPos = imguiNodes.pos_;
                 ImVec2 oldScroll = imguiNodes.scroll_;
+                float oldScale = imguiNodes.scale_;
+                ImRect oldCullingRect = imguiNodes.culling_rect_;
+                bool oldDisableInput = imguiNodes.disable_input_;
+
+                imguiNodes.pos_ = ImVec2(0, 0);
                 imguiNodes.scroll_ = -tile->worldBounds.Min;
+                imguiNodes.scale_ = 1.0f;  // Tiles always render at 1:1 scale
+                imguiNodes.culling_rect_ = tile->worldBounds;  // Only render nodes within this tile
+                imguiNodes.disable_input_ = true;  // Prevent UpdateCanvasGeometry from overwriting our settings
+
+#if debug
+                // Debug: Print tile rendering info
+                printf("  Rendering tile bounds (%.0f,%.0f)-(%.0f,%.0f), pos=(%.0f,%.0f), scroll=(%.0f,%.0f), scale=%.2f\n",
+                       tile->worldBounds.Min.x, tile->worldBounds.Min.y,
+                       tile->worldBounds.Max.x, tile->worldBounds.Max.y,
+                       imguiNodes.pos_.x, imguiNodes.pos_.y,
+                       imguiNodes.scroll_.x, imguiNodes.scroll_.y,
+                       imguiNodes.scale_);
+#endif
 
                 imguiNodes.ProcessNodes();
                 imguiNodes.ProcessContextMenu();
                 imguiNodes.Update();
 
-                // Restore scroll state
+                // Restore state
+                imguiNodes.pos_ = oldPos;
                 imguiNodes.scroll_ = oldScroll;
+                imguiNodes.scale_ = oldScale;
+                imguiNodes.culling_rect_ = oldCullingRect;
+                imguiNodes.disable_input_ = oldDisableInput;
 
                 ImGui::End();
                 ImGui::Render();
                 ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 
+                // Unbind FBO after each tile render
+                glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
                 tile->isDirty = false;
             }
-
-            glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
             // Composite tiles onto display FBO
             glBindFramebuffer(GL_FRAMEBUFFER, displayFbo);
@@ -365,6 +413,7 @@ int main(int, char**)
             ImGui::NewFrame();
 
             ImDrawList* drawList = ImGui::GetBackgroundDrawList();
+            printf("Compositing %d tiles to display FBO\n", (int)visibleTiles.size());
             for (Tile* tile : visibleTiles) {
                 // Tile textures use ImGui coords (origin top-left)
                 ImVec2 tileMin = tile->worldBounds.Min;
@@ -374,6 +423,13 @@ int main(int, char**)
                 // Flip Y-axis UV coordinates when compositing
                 ImVec2 uv0 = ImVec2(0.0f, 1.0f);  // Top-left in ImGui = bottom-left in OpenGL
                 ImVec2 uv1 = ImVec2(1.0f, 0.0f);  // Bottom-right in ImGui = top-right in OpenGL
+#if debug
+                printf("  Tile texture=%d bounds(%.0f,%.0f-%.0f,%.0f) -> display at (%.0f,%.0f)-(%.0f,%.0f)\n",
+                       tile->texture,
+                       tile->worldBounds.Min.x, tile->worldBounds.Min.y,
+                       tile->worldBounds.Max.x, tile->worldBounds.Max.y,
+                       tileMin.x, tileMin.y, tileMax.x, tileMax.y);
+#endif
 
                 drawList->AddImage((void*)(intptr_t)tile->texture, tileMin, tileMax, uv0, uv1);
             }
@@ -441,8 +497,9 @@ int main(int, char**)
             float zoomDelta = ImGui::GetIO().MouseWheel * 0.1f;
             float oldZoom = cameraZoom;
             cameraZoom *= (1.0f + zoomDelta);
-            // Clamp zoom: 1.0 = entire world fits in viewport, 10.0 = zoomed in 10x, 0.5 = zoomed out 2x
-            cameraZoom = ImMax(0.5f, ImMin(cameraZoom, 10.0f)); // Clamp zoom [0.5x to 10x]
+            // Clamp zoom: 1.0 = entire world fits in viewport, 10.0 = zoomed in 10x
+            // Don't allow zooming out past 1.0 (showing more than the entire world)
+            cameraZoom = ImMax(1.0f, ImMin(cameraZoom, 10.0f)); // Clamp zoom [1.0x to 10x]
      
             // Zoom towards mouse cursor position (keep point under cursor stationary)
             ImVec2 mousePos = ImGui::GetIO().MousePos;

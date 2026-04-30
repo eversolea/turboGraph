@@ -387,7 +387,7 @@ namespace ImGui
 		
 		////////////////////////////////////////////////////////////////////////////////
 
-		if (UpdateCanvasGeometry(ImGui::GetWindowDrawList()))
+		if (!disable_input_ && UpdateCanvasGeometry(ImGui::GetWindowDrawList()))
 		{
 			ImGuiNodesNode* hovered_node = UpdateNodesFromCanvas();
             ImGuiNodesConnectionPair* hovered_conn = NULL;
@@ -691,9 +691,25 @@ namespace ImGui
 
 		ImGui::SetWindowFontScale(scale_);
 
+		// Check if culling is enabled (culling_rect_ has non-zero area)
+		bool use_culling = (culling_rect_.GetWidth() > 0.0f && culling_rect_.GetHeight() > 0.0f);
+
+		int nodes_culled = 0;
+		int nodes_rendered = 0;
+
         for ( int conn_idx = 0; conn_idx < nodes_connections_.size(); ++conn_idx )
         {
             ImGuiNodesConnectionPair conn = nodes_connections_[conn_idx];
+
+			// Cull connections: skip if both endpoints are outside the culling rect
+			if (use_culling)
+			{
+				bool input_visible = culling_rect_.Contains(conn.input->pos_);
+				bool output_visible = culling_rect_.Contains(conn.output->pos_);
+				if (!input_visible && !output_visible)
+					continue;  // Both endpoints outside culling rect, skip this connection
+			}
+
             ImVec2 p1 = offset + (conn.input->pos_ * scale_);
             ImVec2 p2 = p1 + (ImVec2(-50.0f, 0.0f) * scale_);
 
@@ -707,7 +723,34 @@ namespace ImGui
         }
 
 		for (int node_idx = 0; node_idx < nodes_.size(); ++node_idx)
-			nodes_[node_idx]->DrawNode(draw_list, offset, scale_);
+		{
+			ImGuiNodesNode* node = nodes_[node_idx];
+
+			// Cull nodes: skip if node is outside the culling rect
+			if (use_culling && !culling_rect_.Overlaps(node->area_node_))
+			{
+				nodes_culled++;
+				continue;
+			}
+
+			nodes_rendered++;
+			node->DrawNode(draw_list, offset, scale_);
+		}
+
+#if debug
+		if (use_culling && nodes_culled > 0)
+		{
+			// Debug: print culling stats (only first time to avoid spam)
+			static int debug_count = 0;
+			if (debug_count++ < 10)
+			{
+				printf("    Culling: rendered %d nodes, culled %d nodes (culling rect: %.0f,%.0f-%.0f,%.0f)\n",
+					   nodes_rendered, nodes_culled,
+					   culling_rect_.Min.x, culling_rect_.Min.y,
+					   culling_rect_.Max.x, culling_rect_.Max.y);
+			}
+		}
+#endif
 
 		ImGui::SetWindowFontScale(1.0f);
 
@@ -723,9 +766,10 @@ namespace ImGui
 
 		////////////////////////////////////////////////////////////////////////////////
 
+
 		ImGui::SetCursorPos(ImVec2(0.0f, 0.0f));
 		ImGui::NewLine();
-		
+
 		switch (state_)
 		{
 			case ImGuiNodesState_Default: ImGui::Text("ImGuiNodesState_Default"); break;
@@ -756,6 +800,7 @@ namespace ImGui
 			ImGui::Text("Element_input: %s", element_input_->name_);
 		if (element_output_)
 			ImGui::Text("Element_output: %s", element_output_->name_);
+
 
 		////////////////////////////////////////////////////////////////////////////////
 	}
