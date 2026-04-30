@@ -238,7 +238,7 @@ int main(int, char**)
 
         // Camera state (declared here so visible tiles can be calculated)
         static ImVec2 cameraOffset = ImVec2(0.0f, 0.0f);
-        static float cameraZoom = 1.0f;
+        static float cameraZoom = 1.0f;  // 1.0 = show entire world, >1.0 = zoom in, <1.0 = zoom out
 
         // Track Node Editor window size from previous frame for tile visibility
         static ImVec2 nodeEditorSize = ImVec2((float)window_width, (float)window_height);
@@ -441,8 +441,8 @@ int main(int, char**)
             float zoomDelta = ImGui::GetIO().MouseWheel * 0.1f;
             float oldZoom = cameraZoom;
             cameraZoom *= (1.0f + zoomDelta);
-            // When zoomed out at 1.0f, we can see the entire texture - don't allow zooming past that
-            cameraZoom = ImMax(1.0f, ImMin(cameraZoom, 10.0f)); // Clamp zoom [1.0x, 10x]
+            // Clamp zoom: 1.0 = entire world fits in viewport, 10.0 = zoomed in 10x, 0.5 = zoomed out 2x
+            cameraZoom = ImMax(0.5f, ImMin(cameraZoom, 10.0f)); // Clamp zoom [0.5x to 10x]
      
             // Zoom towards mouse cursor position (keep point under cursor stationary)
             ImVec2 mousePos = ImGui::GetIO().MousePos;

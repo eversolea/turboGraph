@@ -131,8 +131,10 @@ std::vector<Tile*> TileCache::GetVisibleTiles(ImVec2 cameraOffset, float cameraZ
     std::vector<Tile*> visibleTiles;
 
     // Calculate visible world rect based on camera
+    // At zoom=1.0, we show the entire world. At zoom=2.0, we show half the world (zoomed in)
+    ImVec2 visibleWorldSize = worldSize / cameraZoom;
     ImVec2 visibleWorldMin = cameraOffset;
-    ImVec2 visibleWorldMax = cameraOffset + (viewportSize / cameraZoom);
+    ImVec2 visibleWorldMax = cameraOffset + visibleWorldSize;
 
     // Clamp to world bounds
     visibleWorldMin.x = ImMax(0.0f, visibleWorldMin.x);
