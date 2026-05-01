@@ -14,16 +14,17 @@ struct Tile {
     ImRect worldBounds;  // Bounds in node space coordinates
     bool isDirty;
     bool isAllocated;
+    bool isVisible_;     // Currently visible in viewport (protected from eviction)
     float lastAccessTime;  // For LRU eviction
 
-    Tile() : fbo(0), texture(0), isDirty(true), isAllocated(false), lastAccessTime(0.0f) {}
+    Tile() : fbo(0), texture(0), isDirty(true), isAllocated(false), isVisible_(false), lastAccessTime(0.0f) {}
 };
 
 // TileCache manages a sparse grid of rendered tiles for the node graph
 class TileCache {
 public:
-    static const int TILE_SIZE = 4096;  // Fixed tile dimensions (4096x4096)
-    static const int MAX_CACHED_TILES = 50;  
+    static const int TILE_SIZE = 8192;  // Fixed tile dimensions (8192x8192 = 256MB per tile)
+    static const int MAX_CACHED_TILES = 25;  // Fewer tiles needed due to larger size  
 
     TileCache();
     ~TileCache();

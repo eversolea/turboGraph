@@ -130,6 +130,11 @@ std::vector<Tile*> TileCache::GetVisibleTiles(ImVec2 cameraOffset, float cameraZ
                                                 ImVec2 viewportSize, ImVec2 worldSize) {
     std::vector<Tile*> visibleTiles;
 
+    // Mark all tiles as not visible first
+    for (auto& pair : tiles_) {
+        pair.second.isVisible_ = false;
+    }
+
     // Calculate visible world rect based on camera
     // At zoom=1.0, we show the entire world. At zoom=2.0, we show half the world (zoomed in)
     ImVec2 visibleWorldSize = worldSize / cameraZoom;
@@ -148,10 +153,12 @@ std::vector<Tile*> TileCache::GetVisibleTiles(ImVec2 cameraOffset, float cameraZ
     int maxTileX = (int)(visibleWorldMax.x / TILE_SIZE);
     int maxTileY = (int)(visibleWorldMax.y / TILE_SIZE);
 
-    // Get all visible tiles
+    // Get all visible tiles and mark them as visible
     for (int ty = minTileY; ty <= maxTileY; ty++) {
         for (int tx = minTileX; tx <= maxTileX; tx++) {
-            visibleTiles.push_back(GetTile(tx, ty));
+            Tile* tile = GetTile(tx, ty);
+            tile->isVisible_ = true;  // Protect from eviction
+            visibleTiles.push_back(tile);
         }
     }
 
@@ -159,18 +166,36 @@ std::vector<Tile*> TileCache::GetVisibleTiles(ImVec2 cameraOffset, float cameraZ
 }
 
 void TileCache::EvictLRU() {
-    if (tiles_.size() <= MAX_CACHED_TILES) return;
-    // Find least recently used tile
-    auto lruIt = tiles_.end();
-    float oldestTime = FLT_MAX;
+    // Count allocated tiles
+    int allocatedCount = GetAllocatedTileCount();
+    if (allocatedCount <= MAX_CACHED_TILES) return;
 
-    for (auto it = tiles_.begin(); it != tiles_.end(); ++it) {
-        if (it->second.isAllocated && it->second.lastAccessTime < oldestTime) {
-            oldestTime = it->second.lastAccessTime;
-            lruIt = it;
+    // Evict multiple tiles until we're under the limit
+    int tilesToEvict = allocatedCount - MAX_CACHED_TILES;
+    printf("Memory limit exceeded: %d/%d tiles allocated, evicting %d tiles\n",
+           allocatedCount, MAX_CACHED_TILES, tilesToEvict);
+
+    for (int i = 0; i < tilesToEvict; ++i) {
+        // Find least recently used tile
+        auto lruIt = tiles_.end();
+        float oldestTime = FLT_MAX;
+
+        for (auto it = tiles_.begin(); it != tiles_.end(); ++it) {
+            // Never evict visible tiles!
+            if (it->second.isAllocated && !it->second.isVisible_ && it->second.lastAccessTime < oldestTime) {
+                oldestTime = it->second.lastAccessTime;
+                lruIt = it;
+            }
+        }
+
+        if (lruIt != tiles_.end()) {
+            printf("  Evicting tile (%d, %d) - LRU (last access: %.2f)\n",
+                   lruIt->first.first, lruIt->first.second, oldestTime);
+            FreeTile(&lruIt->second);
+        } else {
+            break;  // No more tiles to evict
         }
     }
-   
 }
 
 int TileCache::GetAllocatedTileCount() const {

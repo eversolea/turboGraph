@@ -471,30 +471,11 @@ int main(int, char**)
         cameraOffset.x = ImClamp(cameraOffset.x, 0.0f, maxOffsetX);
         cameraOffset.y = ImClamp(cameraOffset.y, 0.0f, maxOffsetY);
 
-        // Track camera changes to mark tiles dirty when panning across tile boundaries
-        static ImVec2 lastCameraOffset = cameraOffset;
-        static float lastCameraZoom = cameraZoom;
-        static std::vector<Tile*> lastVisibleTiles;
-
-        bool cameraChanged = (cameraOffset.x != lastCameraOffset.x ||
-                              cameraOffset.y != lastCameraOffset.y ||
-                              cameraZoom != lastCameraZoom);
-
-        if (cameraChanged) {
-            // Check if new tiles became visible
-            for (Tile* tile : visibleTiles) {
-                bool wasVisible = (std::find(lastVisibleTiles.begin(), lastVisibleTiles.end(), tile) != lastVisibleTiles.end());
-                if (!wasVisible) {
-                    // New tile entered viewport - mark dirty
-                    tile->isDirty = true;
-                    nodesDirty = true;
-                }
-            }
-
-            lastCameraOffset = cameraOffset;
-            lastCameraZoom = cameraZoom;
-            lastVisibleTiles = visibleTiles;
-        }
+        // NOTE: We don't mark tiles dirty when camera changes!
+        // Tiles are pre-rendered and cached. Camera movement just changes which tiles we display.
+        // Tiles only become dirty when:
+        // 1. First created (isDirty = true in constructor)
+        // 2. User edits nodes (handled by mouse click below)
 
         // Mark dirty on mouse interaction
         if (ImGui::IsItemHovered()) {
