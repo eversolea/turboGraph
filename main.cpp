@@ -201,36 +201,7 @@ int main(int, char**)
     int width = 13937;
     int height = 7243;
 
-    // Check GPU texture size limits
-    GLint maxTextureSize;
-    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTextureSize);
-    printf("GPU GL_MAX_TEXTURE_SIZE: %d\n", maxTextureSize);
-    printf("Requested display FBO: %dx%d\n", width, height);
-
-    if (width > maxTextureSize || height > maxTextureSize)
-    {
-        printf("ERROR: Display FBO size (%dx%d) exceeds GPU limit (%d)!\n",
-               width, height, maxTextureSize);
-        printf("Clamping to GPU limit...\n");
-        width = (width > maxTextureSize) ? maxTextureSize : width;
-        height = (height > maxTextureSize) ? maxTextureSize : height;
-    }
-
-    // Display FBO: composite tiles onto this for final display
-    GLuint displayFbo, displayTexture;
-    glGenFramebuffers(1, &displayFbo);
-    glGenTextures(1, &displayTexture);
-
-    glBindTexture(GL_TEXTURE_2D, displayTexture);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_SRGB8_ALPHA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-
-    glBindFramebuffer(GL_FRAMEBUFFER, displayFbo);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, displayTexture, 0);
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    // No display FBO needed - we'll composite tiles directly to the screen!
 
     ImVec4 clear_color = ImVec4(0.45f, 0.55f, 0.60f, 1.00f);
 
@@ -268,7 +239,7 @@ int main(int, char**)
             ImGui_ImplSDL2_NewFrame();
             ImGui::NewFrame();
 
-            CreateNodesGrid(imguiNodes, 12000, 80);
+            CreateNodesGrid(imguiNodes, 200000, 447);
 
             // Calculate bounding box of all nodes
             ImVec2 boundsMin, boundsMax;
@@ -288,20 +259,7 @@ int main(int, char**)
             width = (int)boundsSize.x;
             height = (int)boundsSize.y;
 
-            // Resize display FBO to match world size
-            glBindTexture(GL_TEXTURE_2D, displayTexture);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_SRGB8_ALPHA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-
-            glBindFramebuffer(GL_FRAMEBUFFER, displayFbo);
-            glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, displayTexture, 0);
-            glBindFramebuffer(GL_FRAMEBUFFER, 0);
-
-            printf("World size: %dx%d (%.1f MB)\n", width, height,
-                   (width * height * 4.0f) / (1024.0f * 1024.0f));
+            printf("World size: %dx%d (tiles only, no giant FBO)\n", width, height);
 
             // Mark all tiles dirty for initial render
             tileCache.MarkAllDirty();
@@ -400,45 +358,7 @@ int main(int, char**)
                 tile->isDirty = false;
             }
 
-            // Composite tiles onto display FBO
-            glBindFramebuffer(GL_FRAMEBUFFER, displayFbo);
-            glViewport(0, 0, width, height);
-            glClearColor(bg.x, bg.y, bg.z, bg.w);
-            glClear(GL_COLOR_BUFFER_BIT);
-
-            // Start ImGui frame for compositing
-            ImGui_ImplOpenGL3_NewFrame();
-            ImGui_ImplSDL2_NewFrame();
-            ImGui::GetIO().DisplaySize = ImVec2((float)width, (float)height);
-            ImGui::NewFrame();
-
-            ImDrawList* drawList = ImGui::GetBackgroundDrawList();
-            printf("Compositing %d tiles to display FBO\n", (int)visibleTiles.size());
-            for (Tile* tile : visibleTiles) {
-                // Tile textures use ImGui coords (origin top-left)
-                ImVec2 tileMin = tile->worldBounds.Min;
-                ImVec2 tileMax = tile->worldBounds.Max;
-
-                // FBO textures are upside-down (OpenGL origin is bottom-left, ImGui is top-left)
-                // Flip Y-axis UV coordinates when compositing
-                ImVec2 uv0 = ImVec2(0.0f, 1.0f);  // Top-left in ImGui = bottom-left in OpenGL
-                ImVec2 uv1 = ImVec2(1.0f, 0.0f);  // Bottom-right in ImGui = top-right in OpenGL
-#if debug
-                printf("  Tile texture=%d bounds(%.0f,%.0f-%.0f,%.0f) -> display at (%.0f,%.0f)-(%.0f,%.0f)\n",
-                       tile->texture,
-                       tile->worldBounds.Min.x, tile->worldBounds.Min.y,
-                       tile->worldBounds.Max.x, tile->worldBounds.Max.y,
-                       tileMin.x, tileMin.y, tileMax.x, tileMax.y);
-#endif
-
-                drawList->AddImage((void*)(intptr_t)tile->texture, tileMin, tileMax, uv0, uv1);
-            }
-
-            ImGui::Render();
-            ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-            glBindFramebuffer(GL_FRAMEBUFFER, 0);
-
-            // Evict old tiles if over memory limit
+            // Evict old tiles if over memory limit (no compositing needed - done during display)
             tileCache.EvictLRU();
 
             printf("Rendered %d tiles (%d allocated total)\n",
@@ -460,29 +380,44 @@ int main(int, char**)
         // Update Node Editor size for next frame's tile visibility calculation
         nodeEditorSize = regionAvail;
 
-        // Calculate UV coordinates based on camera transform
-        // UV range shows what portion of the FBO texture to display
-        ImVec2 uv0 = ImVec2(0.0f, 1.0f); // Top-left (OpenGL bottom-left)
-        ImVec2 uv1 = ImVec2(1.0f, 0.0f); // Bottom-right (OpenGL top-right)
-     
-        // Apply camera offset (pan) - normalized to [0,1] texture space
-        float uvOffsetX = cameraOffset.x / (float)width;
-        float uvOffsetY = cameraOffset.y / (float)height;
-        uv0.x += uvOffsetX;
-        uv0.y -= uvOffsetY; // Y is flipped
-        uv1.x += uvOffsetX;
-        uv1.y -= uvOffsetY;
-     
-        //Debug
-        //printf("Camera using width=%d, height=%d for UV calc\n", width, height);
+        // Get window position for tile positioning
+        ImVec2 windowPos = ImGui::GetCursorScreenPos();
 
-        // Apply camera zoom - zoom in means smaller UV range
-        float uvWidth = (uv1.x - uv0.x) / cameraZoom;
-        float uvHeight = (uv0.y - uv1.y) / cameraZoom; // Y is flipped
-        uv1.x = uv0.x + uvWidth;
-        uv1.y = uv0.y - uvHeight;
-     
-        ImGui::Image((void*)(intptr_t)displayTexture, regionAvail, uv0, uv1);
+        // Composite tiles directly to screen with camera transform applied
+        ImDrawList* drawList = ImGui::GetWindowDrawList();
+
+        // Calculate visible world region based on camera
+        ImVec2 visibleWorldMin = cameraOffset;
+        ImVec2 visibleWorldMax = cameraOffset + (ImVec2((float)width, (float)height) / cameraZoom);
+
+        for (Tile* tile : visibleTiles) {
+            // Transform tile world bounds to screen space
+            // screen_pos = (world_pos - cameraOffset) * (viewport_size / world_size) * cameraZoom + windowPos
+
+            ImVec2 tileWorldMin = tile->worldBounds.Min;
+            ImVec2 tileWorldMax = tile->worldBounds.Max;
+
+            // Apply camera transform: translate and scale
+            ImVec2 tileScreenMin = (tileWorldMin - cameraOffset) * cameraZoom * (regionAvail / ImVec2((float)width, (float)height)) + windowPos;
+            ImVec2 tileScreenMax = (tileWorldMax - cameraOffset) * cameraZoom * (regionAvail / ImVec2((float)width, (float)height)) + windowPos;
+
+            // Clip to viewport
+            ImVec2 viewportMin = windowPos;
+            ImVec2 viewportMax = windowPos + regionAvail;
+            if (tileScreenMax.x < viewportMin.x || tileScreenMin.x > viewportMax.x ||
+                tileScreenMax.y < viewportMin.y || tileScreenMin.y > viewportMax.y)
+                continue;  // Tile not visible, skip
+
+            // FBO textures are upside-down (OpenGL origin is bottom-left, ImGui is top-left)
+            ImVec2 uv0 = ImVec2(0.0f, 1.0f);  // Top-left in ImGui = bottom-left in OpenGL
+            ImVec2 uv1 = ImVec2(1.0f, 0.0f);  // Bottom-right in ImGui = top-right in OpenGL
+
+            drawList->AddImage((void*)(intptr_t)tile->texture, tileScreenMin, tileScreenMax, uv0, uv1);
+        }
+
+        // Create invisible button for input handling
+        ImGui::SetCursorScreenPos(windowPos);
+        ImGui::InvisibleButton("##canvas", regionAvail);
      
         // Handle pan (Right mouse drag)
         if (ImGui::IsItemHovered() && ImGui::IsMouseDragging(ImGuiMouseButton_Right)) {

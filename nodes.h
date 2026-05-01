@@ -323,6 +323,9 @@ namespace ImGui
 			if (!(state_ & ImGuiNodesNodeStateFlag_Visible))
 				return;
 
+			//NODE SCREEN POSITION CALCULATION:
+			//screen_pos = (world_pos * scale) + pos_ + scroll_
+			//where node_rect is screen_pos, and original node_rect is world_pos
 			ImRect node_rect = area_node_;
 			node_rect.Min *= scale;
 			node_rect.Max *= scale;

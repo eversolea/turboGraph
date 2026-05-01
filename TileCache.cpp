@@ -160,7 +160,6 @@ std::vector<Tile*> TileCache::GetVisibleTiles(ImVec2 cameraOffset, float cameraZ
 
 void TileCache::EvictLRU() {
     if (tiles_.size() <= MAX_CACHED_TILES) return;
-
     // Find least recently used tile
     auto lruIt = tiles_.end();
     float oldestTime = FLT_MAX;
@@ -171,11 +170,7 @@ void TileCache::EvictLRU() {
             lruIt = it;
         }
     }
-
-    if (lruIt != tiles_.end()) {
-        printf("Evicting tile (%d, %d) - LRU\n", lruIt->first.first, lruIt->first.second);
-        FreeTile(&lruIt->second);
-    }
+   
 }
 
 int TileCache::GetAllocatedTileCount() const {
