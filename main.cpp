@@ -209,8 +209,10 @@ int main(int, char**)
     //std::vector<ImGui::ImGuiNodesNode> nodesLinear;  // Not pointers!
     bool nodeSetup = false;
     bool nodesDirty = true;
-    // Main loop
+    // Main loop with event-driven rendering
     bool done = false;
+    bool needsRender = true;  // Force initial render
+    bool isInteracting = false;  // Track if user is actively interacting
     std::vector<float> extent;
 
     while (!done)
@@ -219,10 +221,24 @@ int main(int, char**)
         int window_width, window_height;
         SDL_GetWindowSize(window, &window_width, &window_height);
 
+        // Event-driven rendering: wait for events when idle, poll continuously during interaction
         SDL_Event event;
+
+        if (!needsRender && !isInteracting && !nodesDirty) {
+            // Idle: wait up to 100ms for event (allows 10 FPS, for less GPU utilization go lower)
+            if (SDL_WaitEventTimeout(&event, 100)) {
+                ImGui_ImplSDL2_ProcessEvent(&event);
+                if (event.type == SDL_QUIT) done = true;
+                needsRender = true;  // Event occurred, render tiles
+            }
+            // Timeout: render UI at 30 FPS (half the GPU usage of 60 FPS)
+        }
+
+        // Process any pending events
         while (SDL_PollEvent(&event)) {
             ImGui_ImplSDL2_ProcessEvent(&event);
             if (event.type == SDL_QUIT) done = true;
+            needsRender = true;
         }
 
         // Camera state (declared here so visible tiles can be calculated)
@@ -367,7 +383,7 @@ int main(int, char**)
             nodesDirty = false;
         }
 
-        // Render UI showing the cached display texture
+        // Render UI
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplSDL2_NewFrame();
         ImGui::NewFrame();
@@ -383,7 +399,8 @@ int main(int, char**)
         // Get window position for tile positioning
         ImVec2 windowPos = ImGui::GetCursorScreenPos();
 
-        // Composite tiles directly to screen with camera transform applied
+        // Always composite tiles to screen - the tiles themselves are cached textures
+        // The expensive part (rendering nodes into FBO tiles) only happens when nodesDirty=true
         ImDrawList* drawList = ImGui::GetWindowDrawList();
 
         // Calculate visible world region based on camera
@@ -477,15 +494,35 @@ int main(int, char**)
         // 1. First created (isDirty = true in constructor)
         // 2. User edits nodes (handled by mouse click below)
 
-        // Mark dirty on mouse interaction
+        // Track interaction state to determine if we need continuous rendering
+        bool isCurrentlyInteracting = false;
+
+        // Check if user is actively interacting
         if (ImGui::IsItemHovered()) {
+            if (ImGui::IsMouseDragging(ImGuiMouseButton_Right)) {
+                isCurrentlyInteracting = true;  // Panning
+                needsRender = true;
+            }
+            if (ImGui::GetIO().MouseWheel != 0.0f) {
+                isCurrentlyInteracting = true;  // Zooming
+                needsRender = true;
+            }
             if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-                // Mark visible tiles dirty for interaction
+                // Mark visible tiles dirty for editing
                 for (Tile* tile : visibleTiles) {
                     tile->isDirty = true;
                 }
                 nodesDirty = true;
+                needsRender = true;
             }
+        }
+
+        // Update interaction flag for next frame
+        isInteracting = isCurrentlyInteracting;
+
+        // Reset needsRender flag after this frame (unless still interacting)
+        if (!isInteracting && !nodesDirty) {
+            needsRender = false;
         }
 
         ImGui::End();
