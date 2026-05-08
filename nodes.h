@@ -410,16 +410,15 @@ namespace ImGui
 
 	////////////////////////////////////////////////////////////////////////////////
 
-	struct ImGuiNodes
+	struct ImGuiNodes //Node Graph renderer
 	{
 	public:
 		ImVec2 mouse_;
 		ImVec2 pos_;
 		ImVec2 size_;
-		ImVec2 scroll_;
+		ImVec2 scroll_; // scroll_ shifts which part of the world appears at the FBO origin. If a tile's bounds start at (384, 0), we set scroll_ = -(384, 0) 
 		float scale_;
 		ImRect culling_rect_;  // Optional culling bounds in world space (empty = no culling)
-		bool disable_input_;   // Disable input/geometry updates (for tile rendering)
 
 		////////////////////////////////////////////////////////////////////////////////
 
@@ -484,7 +483,6 @@ namespace ImGui
         //}
 
 	public:
-		void Update();
 		void ProcessNodes();
 		void ProcessContextMenu();
 

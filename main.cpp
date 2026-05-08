@@ -230,8 +230,7 @@ int main(int, char**)
                 ImGui_ImplSDL2_ProcessEvent(&event);
                 if (event.type == SDL_QUIT) done = true;
                 needsRender = true;  // Event occurred, render tiles
-            }
-            // Timeout: render UI at 30 FPS (half the GPU usage of 60 FPS)
+            }   
         }
 
         // Process any pending events
@@ -255,7 +254,8 @@ int main(int, char**)
             ImGui_ImplSDL2_NewFrame();
             ImGui::NewFrame();
 
-            CreateNodesGrid(imguiNodes, 200000, 447);
+            //CreateNodesGrid(imguiNodes, 200000, 447);
+            CreateNodesGrid(imguiNodes, 1000, 33);
 
             // Calculate bounding box of all nodes
             ImVec2 boundsMin, boundsMax;
@@ -275,14 +275,13 @@ int main(int, char**)
             width = (int)boundsSize.x;
             height = (int)boundsSize.y;
 
-            printf("World size: %dx%d (tiles only, no giant FBO)\n", width, height);
+            printf("World size: %dx%d\n", width, height);
 
             // Mark all tiles dirty for initial render
             tileCache.MarkAllDirty();
 
             // Initialize culling rect to empty (no culling by default)
             imguiNodes.culling_rect_ = ImRect();
-            imguiNodes.disable_input_ = false;
 
             ImGui::EndFrame();
             nodeSetup = true;
@@ -315,7 +314,7 @@ int main(int, char**)
                 glClearColor(bg.x, bg.y, bg.z, bg.w);
                 glClear(GL_COLOR_BUFFER_BIT);
 
-                // Create fullscreen window for rendering (unique name per tile to avoid state contamination)
+                // Create fullscreen window for rendering (unique name per tile to avoid imgui state contamination)
                 char windowName[64];
                 snprintf(windowName, sizeof(windowName), "##TileRender_%d_%d",
                          (int)(tile->worldBounds.Min.x / TileCache::TILE_SIZE),
@@ -335,13 +334,11 @@ int main(int, char**)
                 ImVec2 oldScroll = imguiNodes.scroll_;
                 float oldScale = imguiNodes.scale_;
                 ImRect oldCullingRect = imguiNodes.culling_rect_;
-                bool oldDisableInput = imguiNodes.disable_input_;
 
                 imguiNodes.pos_ = ImVec2(0, 0);
                 imguiNodes.scroll_ = -tile->worldBounds.Min;
                 imguiNodes.scale_ = 1.0f;  // Tiles always render at 1:1 scale
                 imguiNodes.culling_rect_ = tile->worldBounds;  // Only render nodes within this tile
-                imguiNodes.disable_input_ = true;  // Prevent UpdateCanvasGeometry from overwriting our settings
 
 #if debug
                 // Debug: Print tile rendering info
@@ -355,14 +352,12 @@ int main(int, char**)
 
                 imguiNodes.ProcessNodes();
                 imguiNodes.ProcessContextMenu();
-                imguiNodes.Update();
 
                 // Restore state
                 imguiNodes.pos_ = oldPos;
                 imguiNodes.scroll_ = oldScroll;
                 imguiNodes.scale_ = oldScale;
                 imguiNodes.culling_rect_ = oldCullingRect;
-                imguiNodes.disable_input_ = oldDisableInput;
 
                 ImGui::End();
                 ImGui::Render();
