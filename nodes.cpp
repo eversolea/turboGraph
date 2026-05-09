@@ -133,7 +133,7 @@ namespace ImGui
 	void ImGuiNodes::ProcessNodes()
 	{
 		ImDrawList* draw_list = ImGui::GetWindowDrawList();
-		ImVec2 offset = pos_ + scroll_;
+		ImVec2 offset = pos_ + world_shift_;
 
 		////////////////////////////////////////////////////////////////////////////////
 
@@ -237,7 +237,7 @@ namespace ImGui
 		ImGui::Text("Position: %.2f, %.2f", pos_.x, pos_.y);
 		ImGui::Text("Size: %.2f, %.2f", size_.x, size_.y);
 		ImGui::Text("Mouse: %.2f, %.2f", mouse_.x, mouse_.y);
-		ImGui::Text("Scroll: %.2f, %.2f", scroll_.x, scroll_.y);
+		ImGui::Text("Scroll: %.2f, %.2f", world_shift_.x, world_shift_.y);
 		ImGui::Text("Scale: %.2f", scale_);
 
 		ImGui::NewLine();
@@ -262,7 +262,7 @@ namespace ImGui
 			for (int node_idx = 0; node_idx < nodes_desc_.size(); ++node_idx)
 				if (ImGui::MenuItem(nodes_desc_[node_idx].name_))
 				{
-					ImGuiNodesNode* node = CreateNodeFromDesc(&nodes_desc_[node_idx], (mouse_ - scroll_ - pos_) / scale_);
+					ImGuiNodesNode* node = CreateNodeFromDesc(&nodes_desc_[node_idx], (mouse_ - world_shift_ - pos_) / scale_);
 					nodes_.push_back(node);
 				}
 

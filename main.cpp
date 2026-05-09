@@ -327,16 +327,16 @@ int main(int, char**)
                     ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
                     ImGuiWindowFlags_NoBackground);
 
-                // Temporarily adjust pos_, scroll_, scale_, culling_rect_, and disable input for this tile
-                // NOTE: Rendering transform is: screen_pos = (world_pos * scale) + pos_ + scroll_
-                // To render a tile at (0,0) at 1:1 scale: pos_=(0,0), scroll_=-tile.worldBounds.Min, scale_=1.0
+                // Temporarily adjust pos_, world_shift_, scale_, culling_rect_, and disable input for this tile
+                // NOTE: Rendering transform is: screen_pos = (world_pos * scale) + pos_ + world_shift_
+                // To render a tile at (0,0) at 1:1 scale: pos_=(0,0), world_shift_=-tile.worldBounds.Min, scale_=1.0
                 ImVec2 oldPos = imguiNodes.pos_;
-                ImVec2 oldScroll = imguiNodes.scroll_;
+                ImVec2 oldScroll = imguiNodes.world_shift_;
                 float oldScale = imguiNodes.scale_;
                 ImRect oldCullingRect = imguiNodes.culling_rect_;
 
                 imguiNodes.pos_ = ImVec2(0, 0);
-                imguiNodes.scroll_ = -tile->worldBounds.Min;
+                imguiNodes.world_shift_ = -tile->worldBounds.Min;
                 imguiNodes.scale_ = 1.0f;  // Tiles always render at 1:1 scale
                 imguiNodes.culling_rect_ = tile->worldBounds;  // Only render nodes within this tile
 
@@ -346,7 +346,7 @@ int main(int, char**)
                        tile->worldBounds.Min.x, tile->worldBounds.Min.y,
                        tile->worldBounds.Max.x, tile->worldBounds.Max.y,
                        imguiNodes.pos_.x, imguiNodes.pos_.y,
-                       imguiNodes.scroll_.x, imguiNodes.scroll_.y,
+                       imguiNodes.world_shift_.x, imguiNodes.world_shift_.y,
                        imguiNodes.scale_);
 #endif
 
@@ -355,7 +355,7 @@ int main(int, char**)
 
                 // Restore state
                 imguiNodes.pos_ = oldPos;
-                imguiNodes.scroll_ = oldScroll;
+                imguiNodes.world_shift_ = oldScroll;
                 imguiNodes.scale_ = oldScale;
                 imguiNodes.culling_rect_ = oldCullingRect;
 

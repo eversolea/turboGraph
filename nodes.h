@@ -324,7 +324,7 @@ namespace ImGui
 				return;
 
 			//NODE SCREEN POSITION CALCULATION:
-			//screen_pos = (world_pos * scale) + pos_ + scroll_
+			//screen_pos = (world_pos * scale) + pos_ + world_shift_
 			//where node_rect is screen_pos, and original node_rect is world_pos
 			ImRect node_rect = area_node_;
 			node_rect.Min *= scale;
@@ -416,7 +416,7 @@ namespace ImGui
 		ImVec2 mouse_;
 		ImVec2 pos_;
 		ImVec2 size_;
-		ImVec2 scroll_; // scroll_ shifts which part of the world appears at the FBO origin. If a tile's bounds start at (384, 0), we set scroll_ = -(384, 0) 
+		ImVec2 world_shift_; // world_shift_ shifts which part of the world appears at the FBO origin. If a tile's bounds start at (384, 0), we set world_shift_ = -(384, 0) 
 		float scale_;
 		ImRect culling_rect_;  // Optional culling bounds in world space (empty = no culling)
 
