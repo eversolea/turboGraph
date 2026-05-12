@@ -7,6 +7,9 @@
 #include <cstdint>
 #include <unordered_map>
 
+// Forward declarations
+struct Tile;
+
 namespace ImGui
 {
 	////////////////////////////////////////////////////////////////////////////////
@@ -416,7 +419,7 @@ namespace ImGui
 		ImVec2 mouse_;
 		ImVec2 pos_;
 		ImVec2 size_;
-		ImVec2 world_shift_; // world_shift_ shifts which part of the world appears at the FBO origin. If a tile's bounds start at (384, 0), we set world_shift_ = -(384, 0) 
+		ImVec2 world_shift_; // world_shift_ shifts which part of the world appears at the FBO origin. If a tile's bounds start at (384,ï¿½0), we set world_shift_ = -(384, 0) 
 		float scale_;
 		ImRect culling_rect_;  // Optional culling bounds in world space (empty = no culling)
 
@@ -483,6 +486,18 @@ namespace ImGui
         //}
 
 	public:
+		// High-level rendering methods for different contexts
+		void RenderToTile(struct Tile* tile);
+		void RenderInteractive(ImVec2 windowPos, ImVec2 cameraOffset, float cameraZoom);
+		void RenderMinimap(ImRect minimapArea, ImVec2 worldSize);
+
+		// Interaction helpers (called from main.cpp)
+		ImGuiNodesNode* GetNodeAt(ImVec2 worldPos);
+		void SelectNode(ImGuiNodesNode* node, bool addToSelection = false);
+		void ClearSelection();
+		void DragSelectedNodes(ImVec2 worldDelta);
+
+		// Internal rendering
 		void ProcessNodes();
 		void ProcessContextMenu();
 

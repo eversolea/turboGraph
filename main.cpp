@@ -7,9 +7,6 @@
 #include <imgui.h>
 #include <imgui_impl_sdl2.h>
 #include <imgui_impl_opengl3.h>
-#include "nodes.h"
-#include "nodes.cpp"
-
 
 #include <iostream>
 #include <SDL.h>
@@ -28,6 +25,7 @@
 #include <vector>
 #include <limits>
 #include "TileCache.h"
+#include "nodes.h"
 
 
 // Calculate bounding box of all nodes
@@ -280,9 +278,6 @@ int main(int, char**)
             // Mark all tiles dirty for initial render
             tileCache.MarkAllDirty();
 
-            // Initialize culling rect to empty (no culling by default)
-            imguiNodes.culling_rect_ = ImRect();
-
             ImGui::EndFrame();
             nodeSetup = true;
             nodesDirty = true;
@@ -327,37 +322,8 @@ int main(int, char**)
                     ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
                     ImGuiWindowFlags_NoBackground);
 
-                // Temporarily adjust pos_, world_shift_, scale_, culling_rect_, and disable input for this tile
-                // NOTE: Rendering transform is: screen_pos = (world_pos * scale) + pos_ + world_shift_
-                // To render a tile at (0,0) at 1:1 scale: pos_=(0,0), world_shift_=-tile.worldBounds.Min, scale_=1.0
-                ImVec2 oldPos = imguiNodes.pos_;
-                ImVec2 oldScroll = imguiNodes.world_shift_;
-                float oldScale = imguiNodes.scale_;
-                ImRect oldCullingRect = imguiNodes.culling_rect_;
-
-                imguiNodes.pos_ = ImVec2(0, 0);
-                imguiNodes.world_shift_ = -tile->worldBounds.Min;
-                imguiNodes.scale_ = 1.0f;  // Tiles always render at 1:1 scale
-                imguiNodes.culling_rect_ = tile->worldBounds;  // Only render nodes within this tile
-
-#if debug
-                // Debug: Print tile rendering info
-                printf("  Rendering tile bounds (%.0f,%.0f)-(%.0f,%.0f), pos=(%.0f,%.0f), scroll=(%.0f,%.0f), scale=%.2f\n",
-                       tile->worldBounds.Min.x, tile->worldBounds.Min.y,
-                       tile->worldBounds.Max.x, tile->worldBounds.Max.y,
-                       imguiNodes.pos_.x, imguiNodes.pos_.y,
-                       imguiNodes.world_shift_.x, imguiNodes.world_shift_.y,
-                       imguiNodes.scale_);
-#endif
-
-                imguiNodes.ProcessNodes();
-                imguiNodes.ProcessContextMenu();
-
-                // Restore state
-                imguiNodes.pos_ = oldPos;
-                imguiNodes.world_shift_ = oldScroll;
-                imguiNodes.scale_ = oldScale;
-                imguiNodes.culling_rect_ = oldCullingRect;
+                // Render nodes to this tile using clean interface
+                imguiNodes.RenderToTile(tile);
 
                 ImGui::End();
                 ImGui::Render();
@@ -494,20 +460,54 @@ int main(int, char**)
 
         // Check if user is actively interacting
         if (ImGui::IsItemHovered()) {
+            // Pan camera (Right mouse drag)
             if (ImGui::IsMouseDragging(ImGuiMouseButton_Right)) {
                 isCurrentlyInteracting = true;  // Panning
                 needsRender = true;
             }
+
+            // Zoom camera (Mouse wheel)
             if (ImGui::GetIO().MouseWheel != 0.0f) {
                 isCurrentlyInteracting = true;  // Zooming
                 needsRender = true;
             }
+
+            // Convert screen position to world position for node interaction
+            ImVec2 mouseScreen = ImGui::GetIO().MousePos - windowPos;
+            ImVec2 mouseWorld = cameraOffset + (mouseScreen / cameraZoom);
+
+            // Select node (Left mouse click)
             if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-                // Mark visible tiles dirty for editing
+                ImGui::ImGuiNodesNode* clickedNode = imguiNodes.GetNodeAt(mouseWorld);
+
+                if (clickedNode) {
+                    // Select node (hold Ctrl to add to selection)
+                    bool addToSelection = ImGui::GetIO().KeyCtrl;
+                    imguiNodes.SelectNode(clickedNode, addToSelection);
+
+                    // Mark tiles containing this node dirty
+                    tileCache.MarkDirty(clickedNode->area_node_);
+                    nodesDirty = true;
+                } else {
+                    // Clicked empty space - clear selection
+                    imguiNodes.ClearSelection();
+                }
+
+                needsRender = true;
+            }
+
+            // Drag selected nodes (Left mouse drag)
+            if (ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+                ImVec2 mouseDelta = ImGui::GetIO().MouseDelta / cameraZoom;
+                imguiNodes.DragSelectedNodes(mouseDelta);
+
+                // Mark all visible tiles dirty (nodes moved)
                 for (Tile* tile : visibleTiles) {
                     tile->isDirty = true;
                 }
+
                 nodesDirty = true;
+                isCurrentlyInteracting = true;  // Dragging nodes
                 needsRender = true;
             }
         }

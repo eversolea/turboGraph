@@ -1,4 +1,7 @@
 
+#include "nodes.h"
+#include "TileCache.h"
+
 namespace ImGui
 {
     template<int n>
@@ -271,4 +274,104 @@ namespace ImGui
 
 		ImGui::PopStyleVar();
 	}
+
+	////////////////////////////////////////////////////////////////////////////////
+	// High-level rendering methods
+	////////////////////////////////////////////////////////////////////////////////
+
+	void ImGuiNodes::RenderToTile(Tile* tile)
+{
+	// Set up tile rendering context
+	pos_ = ImVec2(0, 0);
+	world_shift_ = -tile->worldBounds.Min;
+	scale_ = 1.0f;
+	culling_rect_ = tile->worldBounds;
+
+	// Render nodes to tile FBO
+	ProcessNodes();
+	ProcessContextMenu();
 }
+
+void ImGuiNodes::RenderInteractive(ImVec2 windowPos, ImVec2 cameraOffset, float cameraZoom)
+{
+	// Set up interactive rendering context
+	pos_ = windowPos;
+	world_shift_ = -cameraOffset;
+	scale_ = cameraZoom;
+	culling_rect_ = ImRect();  // No culling, or could set to viewport bounds
+
+	// Update mouse state for interaction helpers
+	mouse_ = ImGui::GetMousePos();
+	size_ = ImGui::GetContentRegionAvail();
+
+	// Render nodes to screen
+	ProcessNodes();
+	ProcessContextMenu();
+}
+
+void ImGuiNodes::RenderMinimap(ImRect minimapArea, ImVec2 worldSize)
+{
+	// Set up minimap rendering context
+	pos_ = minimapArea.Min;
+	world_shift_ = ImVec2(0, 0);  // Show from world origin
+	scale_ = minimapArea.GetWidth() / worldSize.x;  // Fit world to minimap
+	culling_rect_ = ImRect();  // Show everything
+
+	// Render nodes to minimap (could skip connections for clarity)
+	ProcessNodes();
+}
+
+////////////////////////////////////////////////////////////////////////////////
+// Interaction helpers (called from main.cpp)
+////////////////////////////////////////////////////////////////////////////////
+
+ImGuiNodesNode* ImGuiNodes::GetNodeAt(ImVec2 worldPos)
+{
+	// Search nodes back to front (last drawn = top)
+	for (int i = nodes_.size() - 1; i >= 0; --i)
+	{
+		if (nodes_[i]->area_node_.Contains(worldPos))
+		{
+			return nodes_[i];
+		}
+	}
+	return nullptr;
+}
+
+void ImGuiNodes::SelectNode(ImGuiNodesNode* node, bool addToSelection)
+{
+	if (!node) return;
+
+	if (!addToSelection)
+	{
+		// Clear existing selection
+		for (auto* n : nodes_)
+		{
+			n->state_ &= ~ImGuiNodesNodeStateFlag_Selected;
+		}
+	}
+
+	// Select the node
+	node->state_ |= ImGuiNodesNodeStateFlag_Selected;
+}
+
+void ImGuiNodes::ClearSelection()
+{
+	for (auto* node : nodes_)
+	{
+		node->state_ &= ~ImGuiNodesNodeStateFlag_Selected;
+	}
+}
+
+void ImGuiNodes::DragSelectedNodes(ImVec2 worldDelta)
+{
+	for (auto* node : nodes_)
+	{
+		if (node->state_ & ImGuiNodesNodeStateFlag_Selected)
+		{
+			node->TranslateNode(worldDelta, false);
+		}
+	}
+}
+
+}  // namespace ImGui
