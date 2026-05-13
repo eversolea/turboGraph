@@ -20,6 +20,8 @@ set(SOURCES
     main_nodegraph.cpp
     TileCache.cpp
     nodes.cpp
+    DataModel.cpp
+    LayoutEngine.cpp
     ${IMGUI_SOURCES}
 )
 

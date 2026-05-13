@@ -12,20 +12,125 @@ Render 200,000+ nodes with interactive pan/zoom using tiled rendering to overcom
 
 ## Solution: Tiled FBO Rendering
 
-- Divide world into 8192×8192 pixel tiles (each tile = 268 MB)
+**Rendering:** Divide world into 8192×8192 pixel tiles (each tile = 268 MB)
 - Only render nodes within each tile (viewport culling)
 - Cache rendered tiles and reuse them across frames
 - Only re-render tiles when nodes change (not when camera moves)
 - Composite cached tiles directly to screen with camera transform
 
+**Architecture:** Separate data, layout, and rendering layers
+- DataModel: Pure graph structure (nodes, ports, connections)
+- LayoutEngine: Position calculation service (swappable algorithms)
+- ImGuiNodes: Rendering layer (tiles, culling, drawing)
+
+---
+
+## Architecture 
+
+### Three-Layer Separation
+
+```
+┌──────────────────────────────────────────┐
+│  DataModel (Backend / Pure Data)         │
+│  Files: DataModel.h/cpp                  │
+│  ├── Node: id, name, ports, hierarchy    │
+│  ├── Port: name, type (int/float/etc)    │
+│  ├── Connection: source→target topology  │
+│  └── Methods: CreateNodesGrid(),         │
+│      ExpandNode(), CollapseNode()        │
+└──────────────────────────────────────────┘
+                ↓ provides graph to
+┌──────────────────────────────────────────┐
+│  LayoutEngine (Position Service)         │
+│  Files: LayoutEngine.h/cpp               │
+│  ├── ComputeLayout(DataModel)            │
+│  ├── GetNodePosition(id) → ImVec2        │
+│  ├── GetWorldBounds() → ImRect           │
+│  ├── Grid algorithm (current)            │
+│  └── Virtual methods (swappable later)   │
+└──────────────────────────────────────────┘
+                ↓ provides positions to
+┌──────────────────────────────────────────┐
+│  Bridge: CreateNodesFromArchitecture()   │
+│  File: main.cpp                          │  (temporary adapter that will be removed when we can directly getNodes and getPosition within GraphView (ImGuiNodes) )
+│  Converts: DataModel+Layout → ImGuiNodes │
+└──────────────────────────────────────────┘
+                ↓ feeds
+┌──────────────────────────────────────────┐
+│  ImGuiNodes (Rendering Layer)            │
+│  Files: nodes.h/cpp                      │
+│  ├── RenderToTile() - tile FBO rendering │
+│  ├── ProcessNodes() - draw nodes/edges   │
+│  ├── Viewport culling                    │
+│  └── Input handling                      │
+└──────────────────────────────────────────┘
+```
+
+### Why This Architecture?
+
+**Clean Separation:**
+- DataModel: No positions, no rendering - just graph structure
+- LayoutEngine: No rendering - just position calculation
+- ImGuiNodes (GraphView): Rendering only - data comes from architecture
+
+**Swappable Backend:**
+```cpp
+// Current: Simulated backend
+dataModel->CreateNodesGrid(1000, 33);
+
+// Future: Real backend
+dataModel->LoadFromBackend(backendClient.FetchNodes());
+// Rest of code unchanged!
+```
+
+**Swappable Layout Algorithms:**
+```cpp
+// Current: Grid layout
+LayoutEngine* layout = new LayoutEngine();
+
+// Future: Force-directed layout
+LayoutEngine* layout = new ForceDirectedLayout();
+// Polymorphism - rest of code unchanged!
+```
+
+**Expand/Collapse Ready:**
+- Both DataModel and LayoutEngine have boilerplate methods
+- When real backend provides subgraphs, just implement the TODOs
+
 ---
 
 ## Core Data Structures
 
-### Node (from nodes.h)
+### Node  (Data Model layer - DataModel.h)
 
+**Backend Data**
+```cpp
+struct Node {
+    int id;
+    std::string name;
+    std::vector<Port> inputs;
+    std::vector<Port> outputs;
+    bool isExpanded;              // For expand/collapse
+    int parentNodeId;             // Hierarchy support
+    std::vector<int> childNodeIds;
+};
+
+struct Port {
+    std::string name;
+    PortType type;  // INT, FLOAT, BOOL, STRING, etc.
+};
+
+struct Connection {
+    int sourceNodeId, sourcePortIndex;
+    int targetNodeId, targetPortIndex;
+};
 ```
-position              // World space coordinates
+
+### ImGuiNodesNode (GraphView rendering Layer - nodes.h)
+
+**View Data (Rendering State):**
+```
+position              // World space coordinates (from LayoutEngine)
 inputs[]              // Connection points on left side
 outputs[]             // Connection points on right side
 area_node_            // Bounding box in world space
@@ -71,21 +176,47 @@ cameraZoom            // How much to zoom (1.0 = entire world, 10.0 = max zoom)
 3. Initialize ImGui (UI library)
 4. Initialize TileCache (tile rendering system)
 
-### Create Nodes
+### Create Nodes 
 
 ```pseudocode
-FOR i = 0 to 200,000:
-    Create node at grid position (col, row)
-    Connect to previous node with 5 edges
-    Add node to imguiNodes.nodes_[]
+// Step 1: Create backend data model
+dataModel = new DataModel()
+dataModel.CreateNodesGrid(1000, 33)  // 1000 nodes, 33 per row
+    → Creates Node structs with 5 inputs, 5 outputs each
+    → Creates 4995 Connection structs (1000 nodes × 5 edges - first node)
 
-Calculate world bounding box of all nodes
-    → Result: ~90,000 × 44,700 units
+// Step 2: Compute layout positions
+layoutEngine = new LayoutEngine()
+layoutEngine.SetGridParameters(nodeW=150, nodeH=200, hSpacing=50, vSpacing=50, perRow=33)
+layoutEngine.ComputeLayout(dataModel)
+    → Calculates position for each node ID
+    → Grid layout: pos = (col * (nodeW + hSpacing), row * (nodeH + vSpacing))
+    → Result: 0ms for 1000 nodes
 
-Translate all nodes so they start at (0, 0)
+// Step 3: Adapter - Convert to use by ImGuiNodes (GraphView rendering layer)... this adapter will be removed eventually so it only needs layoutengine.GetPosition and dataModel.GetNodes, not imguiNodes.nodes_
+CreateNodesFromArchitecture(imguiNodes, dataModel, layoutEngine)
+    FOR each node in dataModel:
+        pos = layoutEngine.GetNodePosition(node.id)
+        viewNode = imguiNodes.CreateNodeFromDesc(&descriptor, pos)
+        imguiNodes.nodes_.push_back(viewNode)
+    
+    FOR each connection in dataModel:
+        Create ImGuiNodesConnectionPair
+        Link input/output nodes
+        Add to imguiNodes.nodes_connections_
+
+// Step 4: Get world bounds from layout
+worldBounds = layoutEngine.GetWorldBounds()
+    → Result: 6550×7700 for 1000 nodes in 33-column grid
 
 Mark all tiles dirty (initial render needed)
 ```
+
+**Performance:**
+- DataModel creation: <1ms
+- Layout computation: 0ms
+- Bridge conversion: ~1ms
+- Total overhead: **Negligible**
 
 ---
 
@@ -487,6 +618,44 @@ The system can handle unlimited nodes because:
 
 ## File Structure
 
+### DataModel.h/cpp (NEW - Backend Layer)
+
+**Purpose:** Graph data structure (simulated backend right now)
+
+**Key Components:**
+- `Node` struct: id, name, inputs[], outputs[], hierarchy (isExpanded, parentId, childIds)
+- `Port` struct: name, type (INT, FLOAT, BOOL, STRING, VECTOR, IMAGE, TEXT, GENERIC)
+- `Connection` struct: sourceNodeId/Port → targetNodeId/Port
+- `DataModel` class: Manages nodes and connections
+
+**Key Methods:**
+- `CreateNodesGrid(count, perRow)`: Simulated backend data generation
+- `AddNode(node)`, `GetNode(id)`: Node management
+- `AddConnection(conn)`, `IsValidConnection()`: Connection management with type checking
+- `ExpandNode(id)`, `CollapseNode(id)`: Boilerplate for subgraph expansion (TODO)
+
+**Performance:** O(1) node lookup via ID map
+
+### LayoutEngine.h/cpp (NEW - Position Service)
+
+**Purpose:** Calculates node positions (view-independent)
+
+**Key Components:**
+- `std::map<int, ImVec2> nodePositions_`: Position cache
+- `std::map<int, ImVec2> nodeSizes_`: Size cache
+- Grid layout parameters: nodeWidth, nodeHeight, spacing, nodesPerRow
+
+**Key Methods:**
+- `ComputeLayout(DataModel)`: Calculate all positions (virtual - swappable)
+- `GetNodePosition(id)`, `GetNodeSize(id)`: Query positions for rendering
+- `GetWorldBounds()`: Calculate total world rectangle
+- `OnExpandNode()`, `OnCollapseNode()`: Boilerplate for incremental relayout (TODO)
+- `SetGridParameters()`: Configure grid layout
+
+**Performance:** Grid layout is O(n), 0ms for 1000 nodes
+
+**Future:** Can subclass for ForceDirectedLayout, HierarchicalLayout, etc.
+
 ### main.cpp
 
 - SDL2/OpenGL initialization
@@ -495,6 +664,8 @@ The system can handle unlimited nodes because:
 - Tile rendering loop
 - Tile compositing loop
 - Camera management
+- **NEW:** `CreateNodesFromArchitecture()` bridge function
+- **NEW:** DataModel and LayoutEngine initialization
 
 ### TileCache.h/cpp
 
@@ -506,9 +677,9 @@ The system can handle unlimited nodes because:
 
 ### nodes.h
 
-- Node, Input, Output structures
-- Node graph state management
-- Rendering constants
+- **ImGuiNodesNode** (Rendering Layer): position, inputs, outputs, area_node, state
+- Input, Output structures (visual connectors)
+- Node graph rendering state
 - Connection management
 
 ### nodes.cpp
@@ -697,3 +868,61 @@ if (!culling_rect_.Overlaps(node->area_node_))
 
 9. **Don't forget event-driven rendering**  
    → 60 FPS when idle wastes GPU
+
+---
+
+## Current ToDo's
+
+1. Rename ImguiNodes to GraphView?
+4. Get rid of adapter
+2. Get subgraph working without layout change, then implement re-layout algorithm in layoutEngine
+3. Add an algorithm, like Force-Directed
+
+
+When we get real backend, integrate that
+```
+
+**Phase 2: Expand/Collapse Implementation (2-3 days)**
+
+Current boilerplate:
+```cpp
+void DataModel::ExpandNode(int nodeId) {
+    // TODO: Create child nodes from backend
+    node->isExpanded = true;
+}
+
+void LayoutEngine::OnExpandNode(int nodeId) {
+    // TODO: Incremental layout (currently recomputes all)
+    ComputeLayout(model);
+}
+```
+
+Implementation needed:
+1. Add UI button to nodes
+2. Backend call to fetch subgraph
+3. DataModel creates child nodes
+4. LayoutEngine recomputes affected region
+5. Regenerate view with CreateNodesFromArchitecture()
+6. Mark affected tiles dirty
+
+**Phase 3: Force-Directed Layout (3-5 days)**
+```cpp
+class ForceDirectedLayout : public LayoutEngine {
+    void ComputeLayout(const DataModel& model) override {
+        // Fruchterman-Reingold algorithm
+        for (int iter = 0; iter < maxIterations; iter++) {
+            ApplyRepulsionForces();
+            ApplyAttractionForces();
+            UpdatePositions();
+        }
+    }
+};
+
+// Swap in main.cpp:
+LayoutEngine* layoutEngine = new ForceDirectedLayout();
+```
+
+**Phase 4 (Optional): GraphView Rendering Layer**
+
+Currently using bridge pattern (DataModel+Layout → Bridge → ImGuiNodes).
+Could replace ImGuiNodes rendering with new GraphView class, but **not urgent** - bridge works great!

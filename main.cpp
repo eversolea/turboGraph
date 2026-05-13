@@ -26,6 +26,8 @@
 #include <limits>
 #include "TileCache.h"
 #include "nodes.h"
+#include "DataModel.h"
+#include "LayoutEngine.h"
 
 
 // Calculate bounding box of all nodes
@@ -46,72 +48,66 @@ ImVec2 CalculateNodesBounds(const ImGui::ImGuiNodes& imguiNodes, ImVec2& outMin,
 }
 
 
+// OLD IMPLEMENTATION (kept for reference, now commented out)
+/*
 void CreateNodesGrid(ImGui::ImGuiNodes& imguiNodes, int n, int rowLength = 10)
 {
-    // Clear existing nodes if needed
-    // imguiNodes.nodes_.clear();
+    // ... old code ...
+}
+*/
 
-    for (int i = 0; i < n; ++i)
+// NEW IMPLEMENTATION: Uses DataModel + LayoutEngine architecture
+void CreateNodesFromArchitecture(
+    ImGui::ImGuiNodes& imguiNodes,
+    const GraphData::DataModel& dataModel,
+    const LayoutEngine& layoutEngine)
+{
+    printf("CreateNodesFromArchitecture: Creating %zu view nodes from data model\n",
+           dataModel.GetNodeCount());
+
+    // Create ImGui nodes from data model + layout
+    for (const auto& dataNode : dataModel.GetNodes())
     {
-        int row = i / rowLength;
-        int col = i % rowLength;
+        // Get position from layout engine
+        ImVec2 position = layoutEngine.GetNodePosition(dataNode.id);
 
-        // Position nodes spaced by 200 units horizontally and 100 units vertically, adjusted by scale
-        ImVec2 position = ImVec2(col * 200.f, row * 100.f) / imguiNodes.scale_;
+        // Create visual node from description
+        ImGui::ImGuiNodesNode* viewNode =
+            imguiNodes.CreateNodeFromDesc(&imguiNodes.nodes_desc_[0], position);
 
-        // Create node from description (assuming nodes_desc_[0] is the template)
-        ImGui::ImGuiNodesNode* node = imguiNodes.CreateNodeFromDesc(&imguiNodes.nodes_desc_[0], position);
+        imguiNodes.nodes_.push_back(viewNode);
+    }
 
-        // Link current node input 0 to previous node output 0 if not the first node
-        if (i > 0)
+    // Create connections from data model
+    for (const auto& conn : dataModel.GetConnections())
+    {
+        // Find the ImGui nodes corresponding to the data model node IDs
+        if (conn.sourceNodeId >= (int)imguiNodes.nodes_.size() ||
+            conn.targetNodeId >= (int)imguiNodes.nodes_.size())
         {
-
-            ImGui::ImGuiNodesNode* prevNode = imguiNodes.nodes_.back();
-
-            ImGui::ImGuiNodesConnectionPair conn; // = ImGuiNodesConnectionPair();
-            conn.input = node->inputs_[0];
-            conn.output = prevNode->outputs_[0];
-            conn.input->connections_++;
-            conn.output->connections_++;
-            conn.state = ImGui::ImGuiNodesConnectionStateFlag_Default;
-            imguiNodes.nodes_connections_.push_back(conn);
-            imguiNodes.connection_lookup_[{conn.input, conn.output}] = &imguiNodes.nodes_connections_.back(); //connections Hashtable insert
-            ImGui::ImGuiNodesConnectionPair conn2; // = ImGuiNodesConnectionPair();
-            conn2.input = node->inputs_[1];
-            conn2.output = prevNode->outputs_[1];
-            conn2.input->connections_++;
-            conn2.output->connections_++;
-            conn2.state = ImGui::ImGuiNodesConnectionStateFlag_Default;
-            imguiNodes.nodes_connections_.push_back(conn2);
-            imguiNodes.connection_lookup_[{conn2.input, conn2.output}] = &imguiNodes.nodes_connections_.back();
-            ImGui::ImGuiNodesConnectionPair conn3; // = ImGuiNodesConnectionPair();
-            conn3.input = node->inputs_[2];
-            conn3.output = prevNode->outputs_[2];
-            conn3.input->connections_++;
-            conn3.output->connections_++;
-            conn3.state = ImGui::ImGuiNodesConnectionStateFlag_Default;
-            imguiNodes.nodes_connections_.push_back(conn3);
-            imguiNodes.connection_lookup_[{conn3.input, conn3.output}] = &imguiNodes.nodes_connections_.back();
-            ImGui::ImGuiNodesConnectionPair conn4; // = ImGuiNodesConnectionPair();
-            conn4.input = node->inputs_[3];
-            conn4.output = prevNode->outputs_[3];
-            conn4.input->connections_++;
-            conn4.output->connections_++;
-            conn4.state = ImGui::ImGuiNodesConnectionStateFlag_Default;
-            imguiNodes.nodes_connections_.push_back(conn4);
-            imguiNodes.connection_lookup_[{conn4.input, conn4.output}] = &imguiNodes.nodes_connections_.back();
-            ImGui::ImGuiNodesConnectionPair conn5; // = ImGuiNodesConnectionPair();
-            conn5.input = node->inputs_[4];
-            conn5.output = prevNode->outputs_[4];
-            conn5.input->connections_++;
-            conn5.output->connections_++;
-            conn5.state = ImGui::ImGuiNodesConnectionStateFlag_Default;
-            imguiNodes.nodes_connections_.push_back(conn5);
-            imguiNodes.connection_lookup_[{conn5.input, conn5.output}] = &imguiNodes.nodes_connections_.back();
+            printf("Warning: Invalid connection %d->%d\n",
+                   conn.sourceNodeId, conn.targetNodeId);
+            continue;
         }
 
-        imguiNodes.nodes_.push_back(node);
+        ImGui::ImGuiNodesNode* srcNode = imguiNodes.nodes_[conn.sourceNodeId];
+        ImGui::ImGuiNodesNode* dstNode = imguiNodes.nodes_[conn.targetNodeId];
+
+        // Create connection
+        ImGui::ImGuiNodesConnectionPair connPair;
+        connPair.input = dstNode->inputs_[conn.targetPortIndex];
+        connPair.output = srcNode->outputs_[conn.sourcePortIndex];
+        connPair.input->connections_++;
+        connPair.output->connections_++;
+        connPair.state = ImGui::ImGuiNodesConnectionStateFlag_Default;
+
+        imguiNodes.nodes_connections_.push_back(connPair);
+        imguiNodes.connection_lookup_[{connPair.input, connPair.output}] =
+            &imguiNodes.nodes_connections_.back();
     }
+
+    printf("Created %zu visual nodes and %zu connections\n",
+           imguiNodes.nodes_.size(), imguiNodes.nodes_connections_.size());
 }
 
 
@@ -245,35 +241,38 @@ int main(int, char**)
         // Track Node Editor window size from previous frame for tile visibility
         static ImVec2 nodeEditorSize = ImVec2((float)window_width, (float)window_height);
 
-        // Node setup (first frame only)
+        // Node setup (first frame only) - NEW ARCHITECTURE
+        static GraphData::DataModel* dataModel = nullptr;
+        static LayoutEngine* layoutEngine = nullptr;
+
         if (!nodeSetup) {
             // Need ImGui context for font system during node creation
             ImGui_ImplOpenGL3_NewFrame();
             ImGui_ImplSDL2_NewFrame();
             ImGui::NewFrame();
 
-            //CreateNodesGrid(imguiNodes, 200000, 447);
-            CreateNodesGrid(imguiNodes, 1000, 33);
+            // === NEW ARCHITECTURE: DataModel + LayoutEngine ===
+            printf("\n=== Initializing NEW Architecture ===\n");
 
-            // Calculate bounding box of all nodes
-            ImVec2 boundsMin, boundsMax;
-            ImVec2 boundsSize = CalculateNodesBounds(imguiNodes, boundsMin, boundsMax);
+            // Step 1: Create data model (simulated backend)
+            dataModel = new GraphData::DataModel();
+            dataModel->CreateNodesGrid(1000, 33);  // 1000 nodes, 33 per row
 
-            printf("Bounds: Min(%.1f, %.1f) Max(%.1f, %.1f) Size(%.1f, %.1f)\n",
-                boundsMin.x, boundsMin.y, boundsMax.x, boundsMax.y, boundsSize.x, boundsSize.y);
+            // Step 2: Create layout engine and compute positions
+            layoutEngine = new LayoutEngine();
+            layoutEngine->SetGridParameters(150.0f, 200.0f, 50.0f, 50.0f, 33);
+            layoutEngine->ComputeLayout(*dataModel);
 
-            // Offset all nodes so they start at (0,0)
-            ImVec2 offset = ImVec2(0, 0) - boundsMin;
-            for (auto* node : imguiNodes.nodes_) {
-                node->TranslateNode(offset);
-            }
-            printf("Offset all nodes by (%.1f, %.1f) to start at origin\n", offset.x, offset.y);
+            // Step 3: Bridge - Create ImGui nodes from new architecture
+            CreateNodesFromArchitecture(imguiNodes, *dataModel, *layoutEngine);
 
-            // Update world size
-            width = (int)boundsSize.x;
-            height = (int)boundsSize.y;
+            // Step 4: Get world bounds from layout engine (replaces CalculateNodesBounds)
+            ImRect worldBounds = layoutEngine->GetWorldBounds();
+            width = (int)worldBounds.GetWidth();
+            height = (int)worldBounds.GetHeight();
 
-            printf("World size: %dx%d\n", width, height);
+            printf("World size from LayoutEngine: %dx%d\n", width, height);
+            printf("=== NEW Architecture initialized successfully ===\n\n");
 
             // Mark all tiles dirty for initial render
             tileCache.MarkAllDirty();
