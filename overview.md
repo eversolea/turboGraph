@@ -876,7 +876,8 @@ if (!culling_rect_.Overlaps(node->area_node_))
 1. Rename ImguiNodes to GraphView?
 4. Get rid of adapter
 2. Get subgraph working without layout change, then implement re-layout algorithm in layoutEngine
-3. Add an algorithm, like Force-Directed
+0. Use GPU for ProcessNodes->RenderToTile rendering, not CPU (drawlist uses cpu). Will be big task
+3. Once patrick finishes SPH+nbody simulation, implement that
 
 
 When we get real backend, integrate that

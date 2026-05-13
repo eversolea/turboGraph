@@ -256,11 +256,12 @@ int main(int, char**)
 
             // Step 1: Create data model (simulated backend)
             dataModel = new GraphData::DataModel();
-            dataModel->CreateNodesGrid(1000, 33);  // 1000 nodes, 33 per row
+            dataModel->CreateNodesGrid(200000,223);  // 1000 nodes, 33 per row
 
             // Step 2: Create layout engine and compute positions
             layoutEngine = new LayoutEngine();
-            layoutEngine->SetGridParameters(150.0f, 200.0f, 50.0f, 50.0f, 33);
+            layoutEngine->SetGridParameters(150.0f, 50.0f, 50.0f, 50.0f, 33);
+            layoutEngine->SetNodesPerRow(447);
             layoutEngine->ComputeLayout(*dataModel);
 
             // Step 3: Bridge - Create ImGui nodes from new architecture
@@ -272,6 +273,32 @@ int main(int, char**)
             height = (int)worldBounds.GetHeight();
 
             printf("World size from LayoutEngine: %dx%d\n", width, height);
+            printf("LayoutEngine bounds: Min(%.1f, %.1f) Max(%.1f, %.1f)\n",
+                   worldBounds.Min.x, worldBounds.Min.y, worldBounds.Max.x, worldBounds.Max.y);
+
+            // Debug: Calculate actual node bounds from created nodes
+            ImVec2 boundsMin, boundsMax;
+            ImVec2 boundsSize = CalculateNodesBounds(imguiNodes, boundsMin, boundsMax);
+            printf("Actual node bounds BEFORE offset: Min(%.1f, %.1f) Max(%.1f, %.1f) Size(%.1f, %.1f)\n",
+                   boundsMin.x, boundsMin.y, boundsMax.x, boundsMax.y, boundsSize.x, boundsSize.y);
+
+            //Offset all nodes so they start at (0,0)
+            ImVec2 offset = ImVec2(0, 0) - boundsMin;
+            for (auto* node : imguiNodes.nodes_) {
+                node->TranslateNode(offset, false);
+            }
+            printf("Offset all nodes by (%.1f, %.1f) to start at origin\n", offset.x, offset.y);
+
+            // Recalculate bounds after offset
+            boundsSize = CalculateNodesBounds(imguiNodes, boundsMin, boundsMax);
+            printf("Actual node bounds AFTER offset: Min(%.1f, %.1f) Max(%.1f, %.1f) Size(%.1f, %.1f)\n",
+                   boundsMin.x, boundsMin.y, boundsMax.x, boundsMax.y, boundsSize.x, boundsSize.y);
+
+            // Update world size to match actual node bounds (more accurate than layout engine estimate)
+            width = (int)boundsSize.x;
+            height = (int)boundsSize.y;
+            printf("Updated world size to actual bounds: %dx%d\n", width, height);
+
             printf("=== NEW Architecture initialized successfully ===\n\n");
 
             // Mark all tiles dirty for initial render
@@ -285,6 +312,16 @@ int main(int, char**)
         // Calculate visible tiles based on camera (using previous frame's Node Editor size)
         ImVec2 worldSize = ImVec2((float)width, (float)height);
         std::vector<Tile*> visibleTiles = tileCache.GetVisibleTiles(cameraOffset, cameraZoom, nodeEditorSize, worldSize);
+
+        // Debug: Print visible tiles and camera state during interaction
+        static int lastVisibleCount = -1;
+        static float lastZoom = -1.0f;
+        if ((int)visibleTiles.size() != lastVisibleCount || fabs(cameraZoom - lastZoom) > 0.01f) {
+            printf("Visible tiles: %d, Zoom: %.2f, CameraOffset: (%.0f, %.0f)\n",
+                   (int)visibleTiles.size(), cameraZoom, cameraOffset.x, cameraOffset.y);
+            lastVisibleCount = (int)visibleTiles.size();
+            lastZoom = cameraZoom;
+        }
 
         // Render dirty tiles
         if (nodesDirty) {
