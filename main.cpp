@@ -31,12 +31,12 @@
 
 
 // Calculate bounding box of all nodes
-ImVec2 CalculateNodesBounds(const ImGui::ImGuiNodes& imguiNodes, ImVec2& outMin, ImVec2& outMax)
+ImVec2 CalculateNodesBounds(const ImGui::GraphView& graphView, ImVec2& outMin, ImVec2& outMax)
 {
     outMin = ImVec2(std::numeric_limits<float>::max(), std::numeric_limits<float>::max());
     outMax = ImVec2(std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest());
 
-    for (const auto* node : imguiNodes.nodes_)
+    for (const auto* node : graphView.nodes_)
     {
         outMin.x = ImMin(outMin.x, node->area_node_.Min.x);
         outMin.y = ImMin(outMin.y, node->area_node_.Min.y);
@@ -50,7 +50,7 @@ ImVec2 CalculateNodesBounds(const ImGui::ImGuiNodes& imguiNodes, ImVec2& outMin,
 
 // OLD IMPLEMENTATION (kept for reference, now commented out)
 /*
-void CreateNodesGrid(ImGui::ImGuiNodes& imguiNodes, int n, int rowLength = 10)
+void CreateNodesGrid(ImGui::GraphView& graphView, int n, int rowLength = 10)
 {
     // ... old code ...
 }
@@ -58,7 +58,7 @@ void CreateNodesGrid(ImGui::ImGuiNodes& imguiNodes, int n, int rowLength = 10)
 
 // NEW IMPLEMENTATION: Uses DataModel + LayoutEngine architecture
 void CreateNodesFromArchitecture(
-    ImGui::ImGuiNodes& imguiNodes,
+    ImGui::GraphView& graphView,
     const GraphData::DataModel& dataModel,
     const LayoutEngine& layoutEngine)
 {
@@ -73,25 +73,25 @@ void CreateNodesFromArchitecture(
 
         // Create visual node from description
         ImGui::ImGuiNodesNode* viewNode =
-            imguiNodes.CreateNodeFromDesc(&imguiNodes.nodes_desc_[0], position);
+            graphView.CreateNodeFromDesc(&graphView.nodes_desc_[0], position);
 
-        imguiNodes.nodes_.push_back(viewNode);
+        graphView.nodes_.push_back(viewNode);
     }
 
     // Create connections from data model
     for (const auto& conn : dataModel.GetConnections())
     {
         // Find the ImGui nodes corresponding to the data model node IDs
-        if (conn.sourceNodeId >= (int)imguiNodes.nodes_.size() ||
-            conn.targetNodeId >= (int)imguiNodes.nodes_.size())
+        if (conn.sourceNodeId >= (int)graphView.nodes_.size() ||
+            conn.targetNodeId >= (int)graphView.nodes_.size())
         {
             printf("Warning: Invalid connection %d->%d\n",
                    conn.sourceNodeId, conn.targetNodeId);
             continue;
         }
 
-        ImGui::ImGuiNodesNode* srcNode = imguiNodes.nodes_[conn.sourceNodeId];
-        ImGui::ImGuiNodesNode* dstNode = imguiNodes.nodes_[conn.targetNodeId];
+        ImGui::ImGuiNodesNode* srcNode = graphView.nodes_[conn.sourceNodeId];
+        ImGui::ImGuiNodesNode* dstNode = graphView.nodes_[conn.targetNodeId];
 
         // Create connection
         ImGui::ImGuiNodesConnectionPair connPair;
@@ -101,13 +101,13 @@ void CreateNodesFromArchitecture(
         connPair.output->connections_++;
         connPair.state = ImGui::ImGuiNodesConnectionStateFlag_Default;
 
-        imguiNodes.nodes_connections_.push_back(connPair);
-        imguiNodes.connection_lookup_[{connPair.input, connPair.output}] =
-            &imguiNodes.nodes_connections_.back();
+        graphView.nodes_connections_.push_back(connPair);
+        graphView.connection_lookup_[{connPair.input, connPair.output}] =
+            &graphView.nodes_connections_.back();
     }
 
     printf("Created %zu visual nodes and %zu connections\n",
-           imguiNodes.nodes_.size(), imguiNodes.nodes_connections_.size());
+        graphView.nodes_.size(), graphView.nodes_connections_.size());
 }
 
 
@@ -199,7 +199,7 @@ int main(int, char**)
 
     ImVec4 clear_color = ImVec4(0.45f, 0.55f, 0.60f, 1.00f);
 
-    static ImGui::ImGuiNodes imguiNodes;
+    static ImGui::GraphView graphView;
     //std::vector<ImGui::ImGuiNodesNode> nodesLinear;  // Not pointers!
     bool nodeSetup = false;
     bool nodesDirty = true;
@@ -265,7 +265,7 @@ int main(int, char**)
             layoutEngine->ComputeLayout(*dataModel);
 
             // Step 3: Bridge - Create ImGui nodes from new architecture
-            CreateNodesFromArchitecture(imguiNodes, *dataModel, *layoutEngine);
+            CreateNodesFromArchitecture(graphView, *dataModel, *layoutEngine);
 
             // Step 4: Get world bounds from layout engine (replaces CalculateNodesBounds)
             ImRect worldBounds = layoutEngine->GetWorldBounds();
@@ -278,19 +278,19 @@ int main(int, char**)
 
             // Debug: Calculate actual node bounds from created nodes
             ImVec2 boundsMin, boundsMax;
-            ImVec2 boundsSize = CalculateNodesBounds(imguiNodes, boundsMin, boundsMax);
+            ImVec2 boundsSize = CalculateNodesBounds(graphView, boundsMin, boundsMax);
             printf("Actual node bounds BEFORE offset: Min(%.1f, %.1f) Max(%.1f, %.1f) Size(%.1f, %.1f)\n",
                    boundsMin.x, boundsMin.y, boundsMax.x, boundsMax.y, boundsSize.x, boundsSize.y);
 
             //Offset all nodes so they start at (0,0)
             ImVec2 offset = ImVec2(0, 0) - boundsMin;
-            for (auto* node : imguiNodes.nodes_) {
+            for (auto* node : graphView.nodes_) {
                 node->TranslateNode(offset, false);
             }
             printf("Offset all nodes by (%.1f, %.1f) to start at origin\n", offset.x, offset.y);
 
             // Recalculate bounds after offset
-            boundsSize = CalculateNodesBounds(imguiNodes, boundsMin, boundsMax);
+            boundsSize = CalculateNodesBounds(graphView, boundsMin, boundsMax);
             printf("Actual node bounds AFTER offset: Min(%.1f, %.1f) Max(%.1f, %.1f) Size(%.1f, %.1f)\n",
                    boundsMin.x, boundsMin.y, boundsMax.x, boundsMax.y, boundsSize.x, boundsSize.y);
 
@@ -359,7 +359,7 @@ int main(int, char**)
                     ImGuiWindowFlags_NoBackground);
 
                 // Render nodes to this tile using clean interface
-                imguiNodes.RenderToTile(tile);
+                graphView.RenderToTile(tile);
 
                 ImGui::End();
                 ImGui::Render();
@@ -514,19 +514,19 @@ int main(int, char**)
 
             // Select node (Left mouse click)
             if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-                ImGui::ImGuiNodesNode* clickedNode = imguiNodes.GetNodeAt(mouseWorld);
+                ImGui::ImGuiNodesNode* clickedNode = graphView.GetNodeAt(mouseWorld);
 
                 if (clickedNode) {
                     // Select node (hold Ctrl to add to selection)
                     bool addToSelection = ImGui::GetIO().KeyCtrl;
-                    imguiNodes.SelectNode(clickedNode, addToSelection);
+                    graphView.SelectNode(clickedNode, addToSelection);
 
                     // Mark tiles containing this node dirty
                     tileCache.MarkDirty(clickedNode->area_node_);
                     nodesDirty = true;
                 } else {
                     // Clicked empty space - clear selection
-                    imguiNodes.ClearSelection();
+                    graphView.ClearSelection();
                 }
 
                 needsRender = true;
@@ -535,7 +535,7 @@ int main(int, char**)
             // Drag selected nodes (Left mouse drag)
             if (ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
                 ImVec2 mouseDelta = ImGui::GetIO().MouseDelta / cameraZoom;
-                imguiNodes.DragSelectedNodes(mouseDelta);
+                graphView.DragSelectedNodes(mouseDelta);
 
                 // Mark all visible tiles dirty (nodes moved)
                 for (Tile* tile : visibleTiles) {

@@ -91,7 +91,7 @@ namespace ImGui
         return minSquaredDistance;
     }
 
-	ImGuiNodesNode* ImGuiNodes::CreateNodeFromDesc(ImGuiNodesNodeDesc* desc, ImVec2 pos)
+	ImGuiNodesNode* GraphView::CreateNodeFromDesc(ImGuiNodesNodeDesc* desc, ImVec2 pos)
 	{
 		ImGuiNodesNode* node = new ImGuiNodesNode(desc->name_, desc->type_);
 		
@@ -133,7 +133,7 @@ namespace ImGui
 		return node;	
 	}
 
-	void ImGuiNodes::ProcessNodes()
+	void GraphView::ProcessNodes()
 	{
 		ImDrawList* draw_list = ImGui::GetWindowDrawList();
 		ImVec2 offset = pos_ + world_shift_;
@@ -256,7 +256,7 @@ namespace ImGui
 		////////////////////////////////////////////////////////////////////////////////
 	}
 
-	void ImGuiNodes::ProcessContextMenu()
+	void GraphView::ProcessContextMenu()
 	{
 		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8, 8));
 
@@ -279,7 +279,7 @@ namespace ImGui
 	// High-level rendering methods
 	////////////////////////////////////////////////////////////////////////////////
 
-	void ImGuiNodes::RenderToTile(Tile* tile)
+	void GraphView::RenderToTile(Tile* tile)
 {
 	// Set up tile rendering context
 	pos_ = ImVec2(0, 0);
@@ -292,7 +292,7 @@ namespace ImGui
 	ProcessContextMenu();
 }
 
-void ImGuiNodes::RenderInteractive(ImVec2 windowPos, ImVec2 cameraOffset, float cameraZoom)
+void GraphView::RenderInteractive(ImVec2 windowPos, ImVec2 cameraOffset, float cameraZoom)
 {
 	// Set up interactive rendering context
 	pos_ = windowPos;
@@ -309,7 +309,7 @@ void ImGuiNodes::RenderInteractive(ImVec2 windowPos, ImVec2 cameraOffset, float 
 	ProcessContextMenu();
 }
 
-void ImGuiNodes::RenderMinimap(ImRect minimapArea, ImVec2 worldSize)
+void GraphView::RenderMinimap(ImRect minimapArea, ImVec2 worldSize)
 {
 	// Set up minimap rendering context
 	pos_ = minimapArea.Min;
@@ -325,7 +325,7 @@ void ImGuiNodes::RenderMinimap(ImRect minimapArea, ImVec2 worldSize)
 // Interaction helpers (called from main.cpp)
 ////////////////////////////////////////////////////////////////////////////////
 
-ImGuiNodesNode* ImGuiNodes::GetNodeAt(ImVec2 worldPos)
+ImGuiNodesNode* GraphView::GetNodeAt(ImVec2 worldPos)
 {
 	// Search nodes back to front (last drawn = top)
 	for (int i = nodes_.size() - 1; i >= 0; --i)
@@ -338,7 +338,7 @@ ImGuiNodesNode* ImGuiNodes::GetNodeAt(ImVec2 worldPos)
 	return nullptr;
 }
 
-void ImGuiNodes::SelectNode(ImGuiNodesNode* node, bool addToSelection)
+void GraphView::SelectNode(ImGuiNodesNode* node, bool addToSelection)
 {
 	if (!node) return;
 
@@ -355,7 +355,7 @@ void ImGuiNodes::SelectNode(ImGuiNodesNode* node, bool addToSelection)
 	node->state_ |= ImGuiNodesNodeStateFlag_Selected;
 }
 
-void ImGuiNodes::ClearSelection()
+void GraphView::ClearSelection()
 {
 	for (auto* node : nodes_)
 	{
@@ -363,7 +363,7 @@ void ImGuiNodes::ClearSelection()
 	}
 }
 
-void ImGuiNodes::DragSelectedNodes(ImVec2 worldDelta)
+void GraphView::DragSelectedNodes(ImVec2 worldDelta)
 {
 	for (auto* node : nodes_)
 	{

@@ -21,7 +21,7 @@ Render 200,000+ nodes with interactive pan/zoom using tiled rendering to overcom
 **Architecture:** Separate data, layout, and rendering layers
 - DataModel: Pure graph structure (nodes, ports, connections)
 - LayoutEngine: Position calculation service (swappable algorithms)
-- ImGuiNodes: Rendering layer (tiles, culling, drawing)
+- GraphView: Rendering layer (tiles, culling, drawing)
 
 ---
 
@@ -52,12 +52,12 @@ Render 200,000+ nodes with interactive pan/zoom using tiled rendering to overcom
                 ↓ provides positions to
 ┌──────────────────────────────────────────┐
 │  Bridge: CreateNodesFromArchitecture()   │
-│  File: main.cpp                          │  (temporary adapter that will be removed when we can directly getNodes and getPosition within GraphView (ImGuiNodes) )
-│  Converts: DataModel+Layout → ImGuiNodes │
+│  File: main.cpp                          │  (temporary adapter that will be removed when we can directly getNodes and getPosition within GraphView (GraphView) )
+│  Converts: DataModel+Layout → GraphView │
 └──────────────────────────────────────────┘
                 ↓ feeds
 ┌──────────────────────────────────────────┐
-│  ImGuiNodes (Rendering Layer)            │
+│  GraphView (Rendering Layer)            │
 │  Files: nodes.h/cpp                      │
 │  ├── RenderToTile() - tile FBO rendering │
 │  ├── ProcessNodes() - draw nodes/edges   │
@@ -71,7 +71,7 @@ Render 200,000+ nodes with interactive pan/zoom using tiled rendering to overcom
 **Clean Separation:**
 - DataModel: No positions, no rendering - just graph structure
 - LayoutEngine: No rendering - just position calculation
-- ImGuiNodes (GraphView): Rendering only - data comes from architecture
+- GraphView (GraphView): Rendering only - data comes from architecture
 
 **Swappable Backend:**
 ```cpp
@@ -126,7 +126,7 @@ struct Connection {
 };
 ```
 
-### ImGuiNodesNode (GraphView rendering Layer - nodes.h)
+### GraphViewNode (GraphView rendering Layer - nodes.h)
 
 **View Data (Rendering State):**
 ```
@@ -193,17 +193,17 @@ layoutEngine.ComputeLayout(dataModel)
     → Grid layout: pos = (col * (nodeW + hSpacing), row * (nodeH + vSpacing))
     → Result: 0ms for 1000 nodes
 
-// Step 3: Adapter - Convert to use by ImGuiNodes (GraphView rendering layer)... this adapter will be removed eventually so it only needs layoutengine.GetPosition and dataModel.GetNodes, not imguiNodes.nodes_
-CreateNodesFromArchitecture(imguiNodes, dataModel, layoutEngine)
+// Step 3: Adapter - Convert to use by GraphView (GraphView rendering layer)... this adapter will be removed eventually so it only needs layoutengine.GetPosition and dataModel.GetNodes, not graphView.nodes_
+CreateNodesFromArchitecture(graphView, dataModel, layoutEngine)
     FOR each node in dataModel:
         pos = layoutEngine.GetNodePosition(node.id)
-        viewNode = imguiNodes.CreateNodeFromDesc(&descriptor, pos)
-        imguiNodes.nodes_.push_back(viewNode)
+        viewNode = graphView.CreateNodeFromDesc(&descriptor, pos)
+        graphView.nodes_.push_back(viewNode)
     
     FOR each connection in dataModel:
-        Create ImGuiNodesConnectionPair
+        Create GraphViewConnectionPair
         Link input/output nodes
-        Add to imguiNodes.nodes_connections_
+        Add to graphView.nodes_connections_
 
 // Step 4: Get world bounds from layout
 worldBounds = layoutEngine.GetWorldBounds()
@@ -292,7 +292,7 @@ IF nodesDirty:
 
         // === Render Nodes to Tile Using RenderToTile() ===
         // Clean interface that encapsulates tile rendering setup
-        imguiNodes.RenderToTile(tile)
+        graphView.RenderToTile(tile)
 
         // Inside RenderToTile (nodes.cpp:279-290):
         //   CRITICAL: Transform setup to render correct world region
@@ -303,10 +303,10 @@ IF nodesDirty:
         //     - 1:1 pixel mapping (scale = 1.0)
         //     - Only render nodes within tile bounds
         //
-        //   imguiNodes.pos_ = (0, 0)                   // Output at FBO origin
-        //   imguiNodes.world_shift_ = -tile.worldBounds.Min // Shift world to align tile at origin
-        //   imguiNodes.scale_ = 1.0                    // 1:1 pixel mapping
-        //   imguiNodes.culling_rect_ = tile.worldBounds // Only render nodes in this tile
+        //   graphView.pos_ = (0, 0)                   // Output at FBO origin
+        //   graphView.world_shift_ = -tile.worldBounds.Min // Shift world to align tile at origin
+        //   graphView.scale_ = 1.0                    // 1:1 pixel mapping
+        //   graphView.culling_rect_ = tile.worldBounds // Only render nodes in this tile
         //
         //   ProcessNodes()  // Draw nodes with culling
         //   ProcessContextMenu()
@@ -677,7 +677,7 @@ The system can handle unlimited nodes because:
 
 ### nodes.h
 
-- **ImGuiNodesNode** (Rendering Layer): position, inputs, outputs, area_node, state
+- **GraphViewNode** (Rendering Layer): position, inputs, outputs, area_node, state
 - Input, Output structures (visual connectors)
 - Node graph rendering state
 - Connection management
@@ -758,7 +758,7 @@ This architecture is cleaner than passing flags or having complex conditional lo
 ### Add Nodes
 
 1. Create nodes at desired world positions
-2. Add to `imguiNodes.nodes_[]`
+2. Add to `graphView.nodes_[]`
 3. Mark affected tiles dirty: `tileCache.MarkDirty(nodeBounds)`
 4. Set `nodesDirty = true`
 5. Next frame will re-render affected tiles
@@ -854,7 +854,7 @@ if (!culling_rect_.Overlaps(node->area_node_))
 4. **Don't flip UV coordinates twice**  
    → Tiles will appear upside-down
 
-5. **Don't forget to restore imguiNodes state after tile rendering**  
+5. **Don't forget to restore graphView state after tile rendering**  
    → Next frame will have wrong transform
 
 6. **Don't forget to protect visible tiles from eviction**  
@@ -873,8 +873,7 @@ if (!culling_rect_.Overlaps(node->area_node_))
 
 ## Current ToDo's
 
-1. Rename ImguiNodes to GraphView?
-4. Get rid of adapter
+2. Get rid of adapter
 2. Get subgraph working without layout change, then implement re-layout algorithm in layoutEngine
 0. Use GPU for ProcessNodes->RenderToTile rendering, not CPU (drawlist uses cpu). Will be big task
 3. Once patrick finishes SPH+nbody simulation, implement that
@@ -925,5 +924,5 @@ LayoutEngine* layoutEngine = new ForceDirectedLayout();
 
 **Phase 4 (Optional): GraphView Rendering Layer**
 
-Currently using bridge pattern (DataModel+Layout → Bridge → ImGuiNodes).
-Could replace ImGuiNodes rendering with new GraphView class, but **not urgent** - bridge works great!
+Currently using bridge pattern (DataModel+Layout → Bridge → GraphView).
+Could replace GraphView rendering with new GraphView class, but **not urgent** - bridge works great!

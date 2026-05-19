@@ -413,7 +413,7 @@ namespace ImGui
 
 	////////////////////////////////////////////////////////////////////////////////
 
-	struct ImGuiNodes //Node Graph renderer
+	struct GraphView //Node Graph renderer
 	{
 	public:
 		ImVec2 mouse_;
@@ -501,7 +501,7 @@ namespace ImGui
 		void ProcessNodes();
 		void ProcessContextMenu();
 
-		ImGuiNodes()
+		GraphView()
 		{
 			scale_ = 1.0f;
 			state_ = ImGuiNodesState_Default;
@@ -589,7 +589,7 @@ namespace ImGui
 			////////////////////////////////////////////////////////////////////////////////
 		}
 
-		~ImGuiNodes()
+		~GraphView()
 		{
 			for (int node_idx = 0; node_idx < nodes_.size(); ++node_idx)
 			{
