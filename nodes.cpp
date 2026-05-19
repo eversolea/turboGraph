@@ -91,9 +91,9 @@ namespace ImGui
         return minSquaredDistance;
     }
 
-	ImGuiNodesNode* GraphView::CreateNodeFromDesc(ImGuiNodesNodeDesc* desc, ImVec2 pos)
+	NodeView* GraphView::CreateNodeFromDesc(NodeViewDesc* desc, ImVec2 pos)
 	{
-		ImGuiNodesNode* node = new ImGuiNodesNode(desc->name_, desc->type_);
+		NodeView* node = new NodeView(desc->name_, desc->type_);
 		
 		ImVec2 inputs;
 		ImVec2 outputs;
@@ -105,7 +105,7 @@ namespace ImGui
 			if (desc->inputs_[input_idx].type_ == ImGuiNodesConnectorType_None)
 				break;
 
-			ImGuiNodesInput* input = new ImGuiNodesInput(desc->inputs_[input_idx].name_, desc->inputs_[input_idx].type_);
+			NodesInput* input = new NodesInput(desc->inputs_[input_idx].name_, desc->inputs_[input_idx].type_);
 
 			inputs.x = ImMax(inputs.x, input->area_input_.GetWidth());
 			inputs.y += input->area_input_.GetHeight();
@@ -117,7 +117,7 @@ namespace ImGui
 			if (desc->outputs_[output_idx].type_ == ImGuiNodesConnectorType_None)
 				break;
 		
-			ImGuiNodesOutput* output = new ImGuiNodesOutput(desc->outputs_[output_idx].name_, desc->outputs_[output_idx].type_);
+			NodesOutput* output = new NodesOutput(desc->outputs_[output_idx].name_, desc->outputs_[output_idx].type_);
 		
 			outputs.x = ImMax(outputs.x, output->area_output_.GetWidth());
 			outputs.y += output->area_output_.GetHeight();
@@ -128,7 +128,7 @@ namespace ImGui
 		
 		node->BuildNodeGeometry(inputs, outputs);
 		node->TranslateNode(pos - node->area_node_.GetCenter());
-		node->state_ |= ImGuiNodesNodeStateFlag_Visible | ImGuiNodesNodeStateFlag_Hovered;
+		node->state_ |= NodeStateFlag_Visible | NodeStateFlag_Hovered;
 
 		return node;	
 	}
@@ -150,7 +150,7 @@ namespace ImGui
 
         for ( int conn_idx = 0; conn_idx < nodes_connections_.size(); ++conn_idx )
         {
-            ImGuiNodesConnectionPair conn = nodes_connections_[conn_idx];
+            NodesConnectionPair conn = nodes_connections_[conn_idx];
 
 			// Cull connections: skip if both endpoints are outside the culling rect
 			if (use_culling)
@@ -175,7 +175,7 @@ namespace ImGui
 
 		for (int node_idx = 0; node_idx < nodes_.size(); ++node_idx)
 		{
-			ImGuiNodesNode* node = nodes_[node_idx];
+			NodeView* node = nodes_[node_idx];
 
 			// Cull nodes: skip if node is outside the culling rect
 			if (use_culling && !culling_rect_.Overlaps(node->area_node_))
@@ -265,7 +265,7 @@ namespace ImGui
 			for (int node_idx = 0; node_idx < nodes_desc_.size(); ++node_idx)
 				if (ImGui::MenuItem(nodes_desc_[node_idx].name_))
 				{
-					ImGuiNodesNode* node = CreateNodeFromDesc(&nodes_desc_[node_idx], (mouse_ - world_shift_ - pos_) / scale_);
+					NodeView* node = CreateNodeFromDesc(&nodes_desc_[node_idx], (mouse_ - world_shift_ - pos_) / scale_);
 					nodes_.push_back(node);
 				}
 
@@ -325,7 +325,7 @@ void GraphView::RenderMinimap(ImRect minimapArea, ImVec2 worldSize)
 // Interaction helpers (called from main.cpp)
 ////////////////////////////////////////////////////////////////////////////////
 
-ImGuiNodesNode* GraphView::GetNodeAt(ImVec2 worldPos)
+NodeView* GraphView::GetNodeAt(ImVec2 worldPos)
 {
 	// Search nodes back to front (last drawn = top)
 	for (int i = nodes_.size() - 1; i >= 0; --i)
@@ -338,7 +338,7 @@ ImGuiNodesNode* GraphView::GetNodeAt(ImVec2 worldPos)
 	return nullptr;
 }
 
-void GraphView::SelectNode(ImGuiNodesNode* node, bool addToSelection)
+void GraphView::SelectNode(NodeView* node, bool addToSelection)
 {
 	if (!node) return;
 
@@ -347,19 +347,19 @@ void GraphView::SelectNode(ImGuiNodesNode* node, bool addToSelection)
 		// Clear existing selection
 		for (auto* n : nodes_)
 		{
-			n->state_ &= ~ImGuiNodesNodeStateFlag_Selected;
+			n->state_ &= ~NodeStateFlag_Selected;
 		}
 	}
 
 	// Select the node
-	node->state_ |= ImGuiNodesNodeStateFlag_Selected;
+	node->state_ |= NodeStateFlag_Selected;
 }
 
 void GraphView::ClearSelection()
 {
 	for (auto* node : nodes_)
 	{
-		node->state_ &= ~ImGuiNodesNodeStateFlag_Selected;
+		node->state_ &= ~NodeStateFlag_Selected;
 	}
 }
 
@@ -367,7 +367,7 @@ void GraphView::DragSelectedNodes(ImVec2 worldDelta)
 {
 	for (auto* node : nodes_)
 	{
-		if (node->state_ & ImGuiNodesNodeStateFlag_Selected)
+		if (node->state_ & NodeStateFlag_Selected)
 		{
 			node->TranslateNode(worldDelta, false);
 		}

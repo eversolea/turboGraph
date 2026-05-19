@@ -26,12 +26,12 @@ namespace ImGui
 		ImGuiNodesConnectorType_Text
 	};
 
-	enum ImGuiNodesNodeType_
+	enum NodeType_
 	{
-		ImGuiNodesNodeType_None = 0,
-		ImGuiNodesNodeType_Generic,
-		ImGuiNodesNodeType_Generator,
-		ImGuiNodesNodeType_Test
+		NodeType_None = 0,
+		NodeType_Generic,
+		NodeType_Generator,
+		NodeType_Test
 	};
 
 	enum ImGuiNodesConnectorStateFlag_
@@ -51,15 +51,15 @@ namespace ImGui
         ImGuiNodesConnectionStateFlag_Consider	= 1 << 2
     };
 
-	enum ImGuiNodesNodeStateFlag_
+	enum NodeStateFlag_
 	{
-		ImGuiNodesNodeStateFlag_Default			= 0,
-		ImGuiNodesNodeStateFlag_Visible			= 1 << 0,
-		ImGuiNodesNodeStateFlag_Hovered			= 1 << 1,
-		ImGuiNodesNodeStateFlag_Marked			= 1 << 2,
-		ImGuiNodesNodeStateFlag_Selected		= 1 << 3,
-		ImGuiNodesNodeStateFlag_Collapsed		= 1 << 4,
-		ImGuiNodesNodeStateFlag_Disabled		= 1 << 5
+		NodeStateFlag_Default			= 0,
+		NodeStateFlag_Visible			= 1 << 0,
+		NodeStateFlag_Hovered			= 1 << 1,
+		NodeStateFlag_Marked			= 1 << 2,
+		NodeStateFlag_Selected		= 1 << 3,
+		NodeStateFlag_Collapsed		= 1 << 4,
+		NodeStateFlag_Disabled		= 1 << 5
 	};
 
 	enum ImGuiNodesState_
@@ -78,11 +78,11 @@ namespace ImGui
 	////////////////////////////////////////////////////////////////////////////////
 
 	typedef unsigned int ImGuiNodesConnectorType;
-	typedef unsigned int ImGuiNodesNodeType;
+	typedef unsigned int NodeType;
 
 	typedef unsigned int ImGuiNodesConnectorState;
     typedef unsigned int ImGuiNodesConnectionState;
-    typedef unsigned int ImGuiNodesNodeState;
+    typedef unsigned int NodeState;
 
 	typedef unsigned int ImGuiNodesState;
 
@@ -98,10 +98,10 @@ namespace ImGui
 	static const float ImGuiNodesVSeparation = 1.5f; // total IOs area separation from title and node bottom edge
 	static const float ImGuiNodesTitleHight = 2.0f;
 
-	struct ImGuiNodesNode;
-	struct ImGuiNodesInput;
-	struct ImGuiNodesOutput;
-    struct ImGuiNodesConnectionPair;
+	struct NodeView;
+	struct NodesInput;
+	struct NodesOutput;
+    struct NodesConnectionPair;
 
     struct PairHash {
         size_t operator()(const std::pair<void*, void*>& p) const {
@@ -111,14 +111,14 @@ namespace ImGui
 
 	////////////////////////////////////////////////////////////////////////////////
 
-	struct ImGuiNodesInput
+	struct NodesInput
 	{
 		ImVec2 pos_;
 		ImRect area_input_;
 		ImRect area_name_;
 		ImGuiNodesConnectorType type_;
 		ImGuiNodesConnectorState state_;
-        ImGuiNodesNode* owner;
+        NodeView* owner;
         uint8_t   connections_;
 		const char* name_;
 
@@ -160,7 +160,7 @@ namespace ImGui
 			ImGui::Text(name_);
 		}
 
-		ImGuiNodesInput(const char* name, ImGuiNodesConnectorType type)
+		NodesInput(const char* name, ImGuiNodesConnectorType type)
 		{
 			type_ = type;
 			state_ = ImGuiNodesConnectorStateFlag_Default;
@@ -188,7 +188,7 @@ namespace ImGui
 		}
 	};
 
-	struct ImGuiNodesOutput
+	struct NodesOutput
 	{
 		ImVec2 pos_;
 		ImRect area_output_;
@@ -236,7 +236,7 @@ namespace ImGui
 			ImGui::Text(name_);
 		}
 
-		ImGuiNodesOutput(const char* name, ImGuiNodesConnectorType type)
+		NodesOutput(const char* name, ImGuiNodesConnectorType type)
 		{
 			type_ = type;
 			state_ = ImGuiNodesConnectorStateFlag_Default;
@@ -264,22 +264,22 @@ namespace ImGui
 		}
 	};
 
-	struct ImGuiNodesNode
+	struct NodeView
 	{
     public:
 		ImRect area_node_;
 		ImRect area_name_;
 		float title_height_;
 		float body_height_;
-		ImGuiNodesNodeState state_;
-		ImGuiNodesNodeType type_;
+		NodeState state_;
+		NodeType type_;
 		const char* name_;
-		ImVector<ImGuiNodesInput*> inputs_;
-		ImVector<ImGuiNodesOutput*> outputs_;
+		ImVector<NodesInput*> inputs_;
+		ImVector<NodesOutput*> outputs_;
 
 		inline void TranslateNode(ImVec2 delta, bool selected_only = false)
 		{
-			if (selected_only && !(state_ & ImGuiNodesNodeStateFlag_Selected))
+			if (selected_only && !(state_ & NodeStateFlag_Selected))
 				return;
 
 			area_node_.Translate(delta);
@@ -323,7 +323,7 @@ namespace ImGui
 
 		inline void DrawNode(ImDrawList* draw_list, ImVec2 offset, float scale) const
 		{
-			if (!(state_ & ImGuiNodesNodeStateFlag_Visible))
+			if (!(state_ & NodeStateFlag_Visible))
 				return;
 
 			//NODE SCREEN POSITION CALCULATION:
@@ -335,13 +335,13 @@ namespace ImGui
 			node_rect.Translate(offset);
 
 			float rounding = title_height_ * scale * 0.3f;
-			int rounding_corners_flags = state_ & ImGuiNodesNodeStateFlag_Collapsed ? ImDrawFlags_RoundCornersAll : ImDrawFlags_RoundCornersTop;
+			int rounding_corners_flags = state_ & NodeStateFlag_Collapsed ? ImDrawFlags_RoundCornersAll : ImDrawFlags_RoundCornersTop;
 
 			draw_list->AddRectFilled(node_rect.Min, node_rect.Max, ImColor(0.5f, 0.5f, 0.5f, 0.5f), rounding, rounding_corners_flags);
 			draw_list->AddRectFilled(node_rect.Min, node_rect.GetTR() + ImVec2(0.0f, title_height_ * scale), ImColor(0.5f, 0.5f, 0.5f, 0.5f), rounding, rounding_corners_flags);
 			
 
-			if (!(state_ & ImGuiNodesNodeStateFlag_Collapsed))
+			if (!(state_ & NodeStateFlag_Collapsed))
 			{
 				for (int input_idx = 0; input_idx < inputs_.size(); ++input_idx)
 					inputs_[input_idx]->DrawInput(draw_list, offset, scale);
@@ -353,29 +353,29 @@ namespace ImGui
 			ImGui::SetCursorScreenPos((area_name_.Min * scale) + offset);
 			ImGui::Text(name_);
 
-			if (state_ & (ImGuiNodesNodeStateFlag_Marked | ImGuiNodesNodeStateFlag_Selected))
+			if (state_ & (NodeStateFlag_Marked | NodeStateFlag_Selected))
 				draw_list->AddRectFilled(node_rect.Min, node_rect.Max, ImColor(1.0f, 1.0f, 1.0f, 0.25f), rounding, rounding_corners_flags);
 			else
-				if (state_ & ImGuiNodesNodeStateFlag_Hovered)
+				if (state_ & NodeStateFlag_Hovered)
 					draw_list->AddRect(node_rect.Min, node_rect.Max, ImColor(1.0f, 1.0f, 1.0f, 0.5f), rounding, rounding_corners_flags);
 		}
 
-		ImGuiNodesNode(const char* name, ImGuiNodesNodeType type)
+		NodeView(const char* name, NodeType type)
 		{
 			name_ = name;
 			type_ = type;
-			state_ = ImGuiNodesNodeStateFlag_Default;
+			state_ = NodeStateFlag_Default;
 
 			area_name_.Min = ImVec2(0.0f, 0.0f);
 			area_name_.Max = ImGui::CalcTextSize(name);
 			title_height_ = ImGuiNodesTitleHight * area_name_.GetHeight();
 		}
 
-        ImGuiNodesNode()
+        NodeView()
         {
             name_ = "Untitled";
-            type_ = ImGuiNodesNodeType_Generic;
-            state_ = ImGuiNodesNodeStateFlag_Default;
+            type_ = NodeType_Generic;
+            state_ = NodeStateFlag_Default;
 
             area_name_.Min = ImVec2(0.0f, 0.0f);
             area_name_.Max = ImGui::CalcTextSize(name_);
@@ -384,11 +384,11 @@ namespace ImGui
 
 	};
 
-    struct ImGuiNodesConnectionPair {
-        ImGuiNodesNode* input_node;
-        ImGuiNodesInput* input;
-        ImGuiNodesNode* output_node;
-        ImGuiNodesOutput* output;
+    struct NodesConnectionPair {
+        NodeView* input_node;
+        NodesInput* input;
+        NodeView* output_node;
+        NodesOutput* output;
         ImGuiNodesConnectionState state;
     };
 
@@ -403,10 +403,10 @@ namespace ImGui
 		ImGuiNodesConnectorType type_;
 	};
 	
-	struct ImGuiNodesNodeDesc
+	struct NodeViewDesc
 	{
 		char name_[ImGuiNodesNamesMaxLen];
-		ImGuiNodesNodeType type_;
+		NodeType type_;
 		ImGuiNodesConnectionDesc inputs_[ImGuiNodesConnectionsMaxNumber];
 		ImGuiNodesConnectionDesc outputs_[ImGuiNodesConnectionsMaxNumber];
 	};
@@ -428,27 +428,27 @@ namespace ImGui
 		ImGuiNodesState state_;
 
 		ImRect area_;
-		ImGuiNodesNode* element_node_;
-		ImGuiNodesInput* element_input_;
-		ImGuiNodesOutput* element_output_;
-        ImGuiNodesConnectionPair* element_conn_;
+		NodeView* element_node_;
+		NodesInput* element_input_;
+		NodesOutput* element_output_;
+        NodesConnectionPair* element_conn_;
 
 		////////////////////////////////////////////////////////////////////////////////
 
-		ImVector<ImGuiNodesNode*> nodes_;
-		ImVector<ImGuiNodesNodeDesc> nodes_desc_;
-        ImVector<ImGuiNodesConnectionPair> nodes_connections_;
-        std::unordered_map<std::pair<void*, void*>, ImGuiNodesConnectionPair*, PairHash> connection_lookup_;
+		ImVector<NodeView*> nodes_;
+		ImVector<NodeViewDesc> nodes_desc_;
+        ImVector<NodesConnectionPair> nodes_connections_;
+        std::unordered_map<std::pair<void*, void*>, NodesConnectionPair*, PairHash> connection_lookup_;
 
 		////////////////////////////////////////////////////////////////////////////////
 	
 	public:
 		bool UpdateCanvasGeometry(ImDrawList* draw_list);
-		ImGuiNodesNode* UpdateNodesFromCanvas();
-        ImGuiNodesConnectionPair* UpdateConnectionsFromCanvas();
-        ImGuiNodesNode* CreateNodeFromDesc(ImGuiNodesNodeDesc* desc, ImVec2 pos);
+		NodeView* UpdateNodesFromCanvas();
+        NodesConnectionPair* UpdateConnectionsFromCanvas();
+        NodeView* CreateNodeFromDesc(NodeViewDesc* desc, ImVec2 pos);
 
-		inline bool ConnectionMatrix(ImGuiNodesNode* input_node, ImGuiNodesNode* output_node, ImGuiNodesInput* input, ImGuiNodesOutput* output)
+		inline bool ConnectionMatrix(NodeView* input_node, NodeView* output_node, NodesInput* input, NodesOutput* output)
 		{
 			//UNREFERENCED_PARAMETER(input_node);
 			//UNREFERENCED_PARAMETER(output_node);
@@ -468,15 +468,15 @@ namespace ImGui
 
 			return false;
 		}
-        inline ImGuiNodesConnectionPair* findConnection(ImGuiNodesInput* input, ImGuiNodesOutput* output)
+        inline NodesConnectionPair* findConnection(NodesInput* input, NodesOutput* output)
         {
             auto it = connection_lookup_.find({ input, output });
             return (it != connection_lookup_.end()) ? it->second : NULL;
         }
         //this is O(n) unoptiized code!
-        //inline ImGuiNodesConnectionPair* findConnection(ImGuiNodesInput* input, ImGuiNodesOutput* output)
+        //inline NodesConnectionPair* findConnection(NodesInput* input, NodesOutput* output)
         //{
-        //    ImVector<ImGuiNodesConnectionPair>::iterator it = nodes_connections_.begin();
+        //    ImVector<NodesConnectionPair>::iterator it = nodes_connections_.begin();
         //    while (it != nodes_connections_.end() )
         //    {
         //        if (it->input == input && it->output == output) return &*it;
@@ -492,8 +492,8 @@ namespace ImGui
 		void RenderMinimap(ImRect minimapArea, ImVec2 worldSize);
 
 		// Interaction helpers (called from main.cpp)
-		ImGuiNodesNode* GetNodeAt(ImVec2 worldPos);
-		void SelectNode(ImGuiNodesNode* node, bool addToSelection = false);
+		NodeView* GetNodeAt(ImVec2 worldPos);
+		void SelectNode(NodeView* node, bool addToSelection = false);
 		void ClearSelection();
 		void DragSelectedNodes(ImVec2 worldDelta);
 
@@ -511,8 +511,8 @@ namespace ImGui
 
 			////////////////////////////////////////////////////////////////////////////////
 
-            ImGuiNodesNodeDesc nd = {
-				"TestTest", ImGuiNodesNodeType_Generic,
+            NodeViewDesc nd = {
+				"TestTest", NodeType_Generic,
 			
 				{	// inputs
 					{ "Float", ImGuiNodesConnectorType_Float },
@@ -532,8 +532,8 @@ namespace ImGui
             };
             nodes_desc_.push_back( nd );
 
-            ImGuiNodesNodeDesc nd2 = {
-				"InputBox", ImGuiNodesNodeType_Generic,
+            NodeViewDesc nd2 = {
+				"InputBox", NodeType_Generic,
 
 				{	// inputs
 					{ "Float1", ImGuiNodesConnectorType_Float },
@@ -558,8 +558,8 @@ namespace ImGui
             };
             nodes_desc_.push_back( nd2 );
 
-            ImGuiNodesNodeDesc nd3 = {
-				"OutputBox", ImGuiNodesNodeType_Generic,
+            NodeViewDesc nd3 = {
+				"OutputBox", NodeType_Generic,
 
 				{	// inputs
 					{ "GenericSink1", ImGuiNodesConnectorType_Generic },
@@ -593,7 +593,7 @@ namespace ImGui
 		{
 			for (int node_idx = 0; node_idx < nodes_.size(); ++node_idx)
 			{
-				ImGuiNodesNode* node = nodes_[node_idx];
+				NodeView* node = nodes_[node_idx];
 
 				for (int input_idx = 0; input_idx < node->inputs_.size(); ++input_idx)
 					delete node->inputs_[input_idx];

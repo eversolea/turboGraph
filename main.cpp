@@ -72,7 +72,7 @@ void CreateNodesFromArchitecture(
         ImVec2 position = layoutEngine.GetNodePosition(dataNode.id);
 
         // Create visual node from description
-        ImGui::ImGuiNodesNode* viewNode =
+        ImGui::NodeView* viewNode =
             graphView.CreateNodeFromDesc(&graphView.nodes_desc_[0], position);
 
         graphView.nodes_.push_back(viewNode);
@@ -90,11 +90,11 @@ void CreateNodesFromArchitecture(
             continue;
         }
 
-        ImGui::ImGuiNodesNode* srcNode = graphView.nodes_[conn.sourceNodeId];
-        ImGui::ImGuiNodesNode* dstNode = graphView.nodes_[conn.targetNodeId];
+        ImGui::NodeView* srcNode = graphView.nodes_[conn.sourceNodeId];
+        ImGui::NodeView* dstNode = graphView.nodes_[conn.targetNodeId];
 
         // Create connection
-        ImGui::ImGuiNodesConnectionPair connPair;
+        ImGui::NodesConnectionPair connPair;
         connPair.input = dstNode->inputs_[conn.targetPortIndex];
         connPair.output = srcNode->outputs_[conn.sourcePortIndex];
         connPair.input->connections_++;
@@ -200,7 +200,7 @@ int main(int, char**)
     ImVec4 clear_color = ImVec4(0.45f, 0.55f, 0.60f, 1.00f);
 
     static ImGui::GraphView graphView;
-    //std::vector<ImGui::ImGuiNodesNode> nodesLinear;  // Not pointers!
+    //std::vector<ImGui::NodeView> nodesLinear;  // Not pointers!
     bool nodeSetup = false;
     bool nodesDirty = true;
     // Main loop with event-driven rendering
@@ -514,7 +514,7 @@ int main(int, char**)
 
             // Select node (Left mouse click)
             if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-                ImGui::ImGuiNodesNode* clickedNode = graphView.GetNodeAt(mouseWorld);
+                ImGui::NodeView* clickedNode = graphView.GetNodeAt(mouseWorld);
 
                 if (clickedNode) {
                     // Select node (hold Ctrl to add to selection)
