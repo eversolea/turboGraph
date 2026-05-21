@@ -127,10 +127,55 @@ namespace ImGui
 		////////////////////////////////////////////////////////////////////////////////
 		
 		node->BuildNodeGeometry(inputs, outputs);
-		node->TranslateNode(pos - node->area_node_.GetCenter());
+		node->TranslateNode(pos); //
 		node->state_ |= NodeStateFlag_Visible | NodeStateFlag_Hovered;
 
 		return node;	
+	}
+
+	// Retrieves cached NodeView for the given nodeID, or creates and caches it if not found
+	NodeView* GraphView::GetNodeView(const GraphData::Node& dataNode, ImVec2 position) {
+		auto it = ImGui::GraphView::nodeViewCache_.find(dataNode.id);
+		if (it != nodeViewCache_.end()) {
+			return it->second;  // Return cached object
+		}
+
+		// Create new NodeView from relevant dataNode data
+		NodeViewDesc desc = {};
+
+		strncpy(desc.name_, dataNode.name.c_str(), ImGuiNodesNamesMaxLen - 1);
+		desc.name_[ImGuiNodesNamesMaxLen - 1] = '\0';
+		//desc.type_ = NodeType_Generic;  //When we introduce node types, use this
+
+		// Map inputs
+		for (size_t i = 0; i < dataNode.inputs.size() && i < ImGuiNodesConnectionsMaxNumber; i++) {
+			strncpy(desc.inputs_[i].name_, dataNode.inputs[i].name.c_str(), 31);
+			desc.inputs_[i].name_[31] = '\0';
+			desc.inputs_[i].type_ = MapPortTypeToConnectorType(dataNode.inputs[i].type);
+		}
+
+		// Map outputs
+		for (size_t i = 0; i < dataNode.outputs.size() && i < ImGuiNodesConnectionsMaxNumber; i++) {
+			strncpy(desc.outputs_[i].name_, dataNode.outputs[i].name.c_str(), 31);
+			desc.outputs_[i].name_[31] = '\0';
+			desc.outputs_[i].type_ = MapPortTypeToConnectorType(dataNode.outputs[i].type);
+		}
+
+		NodeView* viewNode = CreateNodeFromDesc(&desc, position);
+		viewNode->name_ = dataNode.name.c_str();
+
+		nodeViewCache_[dataNode.id] = viewNode;
+		return viewNode;
+	}
+
+	// Helper to map DataModel PortType to ImGui ConnectorType
+	ImGuiNodesConnectorType GraphView::MapPortTypeToConnectorType(GraphData::PortType portType) {
+		switch (portType) {
+		case GraphData::PortType::INT: return ImGuiNodesConnectorType_Int;
+		case GraphData::PortType::FLOAT: return ImGuiNodesConnectorType_Float;
+		case GraphData::PortType::BOOL: return ImGuiNodesConnectorType_Bool;
+		default: return ImGuiNodesConnectorType_Generic;
+		}
 	}
 
 	void GraphView::ProcessNodes()
@@ -173,6 +218,30 @@ namespace ImGui
                 draw_list->AddBezierCubic(p1, p2, p3, p4, ImColor(1.0f, 1.0f, 1.0f, 1.0f), 2.0f * scale_);
         }
 
+		for (GraphData::Node dataNode : dataModel->GetNodes())
+		{
+			// Get position + size from LayoutEngine
+			ImVec2 pos = layoutEngine->GetNodePosition(dataNode.id);
+
+			NodeView* viewNode = GetNodeView(dataNode, pos);
+
+			// culling world space nodes out if outside of tile space
+			if (use_culling && !culling_rect_.Overlaps(viewNode->area_node_)) {
+				if (nodes_culled < 5) {
+					auto node = viewNode;
+					printf("New area: Min(%.1f,%.1f) Max(%.1f,%.1f) Size(%.1f,%.1f)\n",
+						node->area_node_.Min.x, node->area_node_.Min.y,
+						node->area_node_.Max.x, node->area_node_.Max.y,
+						node->area_node_.GetWidth(), node->area_node_.GetHeight());
+				}
+				nodes_culled++;
+				continue;
+			}
+
+			viewNode->DrawNode(draw_list, offset, scale_);
+		}
+		printf("New arch %d\n",nodes_culled);
+		nodes_culled = 0;
 		for (int node_idx = 0; node_idx < nodes_.size(); ++node_idx)
 		{
 			NodeView* node = nodes_[node_idx];
@@ -180,13 +249,21 @@ namespace ImGui
 			// Cull nodes: skip if node is outside the culling rect
 			if (use_culling && !culling_rect_.Overlaps(node->area_node_))
 			{
+				if (nodes_culled < 5) {
+					printf("Old node %d area: Min(%.1f,%.1f) Max(%.1f,%.1f) Size(%.1f,%.1f)\n",
+						node_idx, node->area_node_.Min.x, node->area_node_.Min.y,
+						node->area_node_.Max.x, node->area_node_.Max.y,
+						node->area_node_.GetWidth(), node->area_node_.GetHeight());
+				}
 				nodes_culled++;
 				continue;
 			}
 
+
 			nodes_rendered++;
 			node->DrawNode(draw_list, offset, scale_);
 		}
+		printf("%d\n", nodes_culled);
 
 #if debug
 		if (use_culling && nodes_culled > 0)

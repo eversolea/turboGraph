@@ -6,6 +6,8 @@
 #include "imgui_internal.h"
 #include <cstdint>
 #include <unordered_map>
+#include "DataModel.h"
+#include "LayoutEngine.h"
 
 // Forward declarations
 struct Tile;
@@ -23,7 +25,8 @@ namespace ImGui
 		ImGuiNodesConnectorType_Float, 
 		ImGuiNodesConnectorType_Vector,
 		ImGuiNodesConnectorType_Image,
-		ImGuiNodesConnectorType_Text
+		ImGuiNodesConnectorType_Text,
+		ImGuiNodesConnectorType_Bool
 	};
 
 	enum NodeType_
@@ -416,6 +419,12 @@ namespace ImGui
 	struct GraphView //Node Graph renderer
 	{
 	public:
+
+		GraphData::DataModel* dataModel;
+		LayoutEngine* layoutEngine;
+
+		////////////////////////////////////////////////////////////////////////////////
+
 		ImVec2 mouse_;
 		ImVec2 pos_;
 		ImVec2 size_;
@@ -473,17 +482,6 @@ namespace ImGui
             auto it = connection_lookup_.find({ input, output });
             return (it != connection_lookup_.end()) ? it->second : NULL;
         }
-        //this is O(n) unoptiized code!
-        //inline NodesConnectionPair* findConnection(NodesInput* input, NodesOutput* output)
-        //{
-        //    ImVector<NodesConnectionPair>::iterator it = nodes_connections_.begin();
-        //    while (it != nodes_connections_.end() )
-        //    {
-        //        if (it->input == input && it->output == output) return &*it;
-        //        ++it; 
-        //    }
-        //    return NULL;
-        //}
 
 	public:
 		// High-level rendering methods for different contexts
@@ -500,6 +498,27 @@ namespace ImGui
 		// Internal rendering
 		void ProcessNodes();
 		void ProcessContextMenu();
+
+		//Architectural functions
+		void SetDataModel(GraphData::DataModel* DataModel)
+		{
+			dataModel = DataModel;
+		}
+
+		void SetLayoutengine(LayoutEngine* LayoutEngine)
+		{
+			layoutEngine = LayoutEngine;
+		}
+
+		// Cache of computed geometry values (connector positions, text metrics, bounding boxes) for all nodes
+		std::unordered_map<int, NodeView*> nodeViewCache_; 
+
+		// Retrieves cached NodeView for the given nodeID, or creates and caches it if not found
+		NodeView* GetNodeView(const GraphData::Node& dataNode, ImVec2 position);
+
+		// Helper to map DataModel PortType to ImGui ConnectorType
+		ImGuiNodesConnectorType MapPortTypeToConnectorType(GraphData::PortType portType);
+
 
 		GraphView()
 		{

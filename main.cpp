@@ -25,9 +25,8 @@
 #include <vector>
 #include <limits>
 #include "TileCache.h"
-#include "nodes.h"
-#include "DataModel.h"
-#include "LayoutEngine.h"
+#include "nodes.h" //Also includes DataMOdel.h and LayoutEngine.h
+
 
 
 // Calculate bounding box of all nodes
@@ -195,12 +194,13 @@ int main(int, char**)
     int width = 13937;
     int height = 7243;
 
-    // No display FBO needed - we'll composite tiles directly to the screen!
-
     ImVec4 clear_color = ImVec4(0.45f, 0.55f, 0.60f, 1.00f);
 
+    //Initialize the core library architecture
+    static GraphData::DataModel* dataModel = nullptr;
+    static LayoutEngine* layoutEngine = nullptr;
     static ImGui::GraphView graphView;
-    //std::vector<ImGui::NodeView> nodesLinear;  // Not pointers!
+
     bool nodeSetup = false;
     bool nodesDirty = true;
     // Main loop with event-driven rendering
@@ -241,10 +241,7 @@ int main(int, char**)
         // Track Node Editor window size from previous frame for tile visibility
         static ImVec2 nodeEditorSize = ImVec2((float)window_width, (float)window_height);
 
-        // Node setup (first frame only) - NEW ARCHITECTURE
-        static GraphData::DataModel* dataModel = nullptr;
-        static LayoutEngine* layoutEngine = nullptr;
-
+        // Node setup (first frame only) 
         if (!nodeSetup) {
             // Need ImGui context for font system during node creation
             ImGui_ImplOpenGL3_NewFrame();
@@ -266,6 +263,9 @@ int main(int, char**)
 
             // Step 3: Bridge - Create ImGui nodes from new architecture
             CreateNodesFromArchitecture(graphView, *dataModel, *layoutEngine);
+            //Below will replace the need for a bridge
+            graphView.SetDataModel(dataModel);
+            graphView.SetLayoutengine(layoutEngine);
 
             // Step 4: Get world bounds from layout engine (replaces CalculateNodesBounds)
             ImRect worldBounds = layoutEngine->GetWorldBounds();
@@ -358,7 +358,7 @@ int main(int, char**)
                     ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
                     ImGuiWindowFlags_NoBackground);
 
-                // Render nodes to this tile using clean interface
+                // Render nodes to this tile
                 graphView.RenderToTile(tile);
 
                 ImGui::End();

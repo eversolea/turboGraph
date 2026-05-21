@@ -13,17 +13,17 @@ void DataModel::CreateNodesGrid(int nodeCount, int nodesPerRow) {
         node.name = "Node " + std::to_string(node.id);
 
         // Create ports (matching current setup: 5 inputs, 5 outputs)
-        node.inputs.push_back(Port("in0", PortType::FLOAT));
-        node.inputs.push_back(Port("in1", PortType::FLOAT));
-        node.inputs.push_back(Port("in2", PortType::FLOAT));
-        node.inputs.push_back(Port("in3", PortType::FLOAT));
-        node.inputs.push_back(Port("in4", PortType::FLOAT));
+        node.inputs.push_back(Port("Float", PortType::FLOAT));
+        node.inputs.push_back(Port("Int", PortType::INT));
+        node.inputs.push_back(Port("Float", PortType::FLOAT));
+        node.inputs.push_back(Port("Float", PortType::FLOAT));
+        node.inputs.push_back(Port("Int", PortType::INT));
 
-        node.outputs.push_back(Port("out0", PortType::FLOAT));
-        node.outputs.push_back(Port("out1", PortType::FLOAT));
-        node.outputs.push_back(Port("out2", PortType::FLOAT));
-        node.outputs.push_back(Port("out3", PortType::FLOAT));
-        node.outputs.push_back(Port("out4", PortType::FLOAT));
+        node.outputs.push_back(Port("Float", PortType::FLOAT));
+        node.outputs.push_back(Port("Int", PortType::INT));
+        node.outputs.push_back(Port("Float", PortType::FLOAT));
+        node.outputs.push_back(Port("Float", PortType::FLOAT));
+        node.outputs.push_back(Port("Int", PortType::INT));
 
         // Add to model
         size_t index = nodes_.size();
