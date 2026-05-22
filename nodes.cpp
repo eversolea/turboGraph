@@ -193,29 +193,45 @@ namespace ImGui
 		int nodes_culled = 0;
 		int nodes_rendered = 0;
 
-        for ( int conn_idx = 0; conn_idx < nodes_connections_.size(); ++conn_idx )
+        // Render connections directly from DataModel (no pre-populated array)
+        for (const auto& conn : dataModel->GetConnections())
         {
-            NodesConnectionPair conn = nodes_connections_[conn_idx];
+            // Look up cached NodeView objects for source and target
+            auto srcId = nodeViewCache_.find(conn.sourceNodeId);
+            auto dstId = nodeViewCache_.find(conn.targetNodeId);
 
-			// Cull connections: skip if both endpoints are outside the culling rect
-			if (use_culling)
-			{
-				bool input_visible = culling_rect_.Contains(conn.input->pos_);
-				bool output_visible = culling_rect_.Contains(conn.output->pos_);
-				if (!input_visible && !output_visible)
-					continue;  // Both endpoints outside culling rect, skip this connection
-			}
+            // Skip if either node not in cache (shouldn't happen, but be safe)
+            if (srcId == nodeViewCache_.end() || dstId == nodeViewCache_.end())
+                continue;
 
-            ImVec2 p1 = offset + (conn.input->pos_ * scale_);
+            NodeView* srcView = srcId->second;
+            NodeView* dstView = dstId->second;
+
+            // Validate port indices
+            if (conn.sourcePortIndex >= srcView->outputs_.size() ||
+                conn.targetPortIndex >= dstView->inputs_.size())
+                continue;
+
+            // Get connector positions and cull connections whose endpoints are outside culling rect
+            NodesOutput* output = srcView->outputs_[conn.sourcePortIndex];
+            NodesInput* input = dstView->inputs_[conn.targetPortIndex];
+
+            if (use_culling)
+            {
+                bool input_visible = culling_rect_.Contains(input->pos_);
+                bool output_visible = culling_rect_.Contains(output->pos_);
+                if (!input_visible && !output_visible)
+                    continue;  // Both endpoints outside culling rect, skip this connection
+            }
+
+            ImVec2 p1 = offset + (input->pos_ * scale_);
             ImVec2 p2 = p1 + (ImVec2(-50.0f, 0.0f) * scale_);
 
-            ImVec2 p4 = offset + (conn.output->pos_ * scale_);
+            ImVec2 p4 = offset + (output->pos_ * scale_);
             ImVec2 p3 = p4 + (ImVec2(+50.0f, 0.0f) * scale_);
 
-            if ( conn.state == ImGuiNodesConnectionStateFlag_Hovered )
-                draw_list->AddBezierCubic(p1, p2, p3, p4, ImColor(1.0f, 0.7f, 0.0f, 1.0f), 2.0f * scale_);
-            else
-                draw_list->AddBezierCubic(p1, p2, p3, p4, ImColor(1.0f, 1.0f, 1.0f, 1.0f), 2.0f * scale_);
+            // TODO: Track hover state here (currently no state tracking, old architecture used ImGuiNodesConnectionStateFlag_Hovered)
+            draw_list->AddBezierCubic(p1, p2, p3, p4, ImColor(1.0f, 1.0f, 1.0f, 1.0f), 2.0f * scale_);
         }
 
 		for (GraphData::Node dataNode : dataModel->GetNodes())
@@ -227,43 +243,27 @@ namespace ImGui
 
 			// culling world space nodes out if outside of tile space
 			if (use_culling && !culling_rect_.Overlaps(viewNode->area_node_)) {
-				if (nodes_culled < 5) {
-					auto node = viewNode;
-					printf("New area: Min(%.1f,%.1f) Max(%.1f,%.1f) Size(%.1f,%.1f)\n",
-						node->area_node_.Min.x, node->area_node_.Min.y,
-						node->area_node_.Max.x, node->area_node_.Max.y,
-						node->area_node_.GetWidth(), node->area_node_.GetHeight());
-				}
 				nodes_culled++;
 				continue;
 			}
-
+			nodes_rendered++;
 			viewNode->DrawNode(draw_list, offset, scale_);
 		}
-		printf("New arch %d\n",nodes_culled);
-		nodes_culled = 0;
-		for (int node_idx = 0; node_idx < nodes_.size(); ++node_idx)
-		{
-			NodeView* node = nodes_[node_idx];
 
-			// Cull nodes: skip if node is outside the culling rect
-			if (use_culling && !culling_rect_.Overlaps(node->area_node_))
-			{
-				if (nodes_culled < 5) {
-					printf("Old node %d area: Min(%.1f,%.1f) Max(%.1f,%.1f) Size(%.1f,%.1f)\n",
-						node_idx, node->area_node_.Min.x, node->area_node_.Min.y,
-						node->area_node_.Max.x, node->area_node_.Max.y,
-						node->area_node_.GetWidth(), node->area_node_.GetHeight());
-				}
-				nodes_culled++;
-				continue;
-			}
-
-
-			nodes_rendered++;
-			node->DrawNode(draw_list, offset, scale_);
-		}
-		printf("%d\n", nodes_culled);
+		//DELETE ME
+		//for (int node_idx = 0; node_idx < nodes_.size(); ++node_idx)
+		//{
+		//	NodeView* node = nodes_[node_idx];
+		//
+		//	// Cull nodes: skip if node is outside the culling rect
+		//	if (use_culling && !culling_rect_.Overlaps(node->area_node_))
+		//	{
+		//		nodes_culled++;
+		//		continue;
+		//	}
+		//
+		//	node->DrawNode(draw_list, offset, scale_);
+		//}
 
 #if debug
 		if (use_culling && nodes_culled > 0)
@@ -342,8 +342,13 @@ namespace ImGui
 			for (int node_idx = 0; node_idx < nodes_desc_.size(); ++node_idx)
 				if (ImGui::MenuItem(nodes_desc_[node_idx].name_))
 				{
-					NodeView* node = CreateNodeFromDesc(&nodes_desc_[node_idx], (mouse_ - world_shift_ - pos_) / scale_);
-					nodes_.push_back(node);
+					//New way to add nodes (will have no connections!): (layout engine decides pos)
+					// GraphData::Node newNode(nextId, "NewNode");
+					//dataModel->AddNode(newNode);
+
+					//Old way to make nodes:
+					//NodeView* node = CreateNodeFromDesc(&nodes_desc_[node_idx], (mouse_ - world_shift_ - pos_) / scale_);
+					//nodes_.push_back(node);
 				}
 
 			ImGui::EndPopup();
@@ -404,12 +409,14 @@ void GraphView::RenderMinimap(ImRect minimapArea, ImVec2 worldSize)
 
 NodeView* GraphView::GetNodeAt(ImVec2 worldPos)
 {
-	// Search nodes back to front (last drawn = top)
-	for (int i = nodes_.size() - 1; i >= 0; --i)
+	//Search cached nodes in reverse order (last inserted = drawn on top)
+	//This way top-most (last drawn) node will be selected when multiple nodes overlap
+	for (auto it = nodeViewCache_.rbegin(); it != nodeViewCache_.rend(); ++it)
 	{
-		if (nodes_[i]->area_node_.Contains(worldPos))
+		NodeView* node = it->second;
+		if (node->area_node_.Contains(worldPos))
 		{
-			return nodes_[i];
+			return node;
 		}
 	}
 	return nullptr;
@@ -421,10 +428,10 @@ void GraphView::SelectNode(NodeView* node, bool addToSelection)
 
 	if (!addToSelection)
 	{
-		// Clear existing selection
-		for (auto* n : nodes_)
+		// Clear existing selection from all cached nodes
+		for (auto& pair : nodeViewCache_)
 		{
-			n->state_ &= ~NodeStateFlag_Selected;
+			pair.second->state_ &= ~NodeStateFlag_Selected;
 		}
 	}
 
@@ -434,16 +441,17 @@ void GraphView::SelectNode(NodeView* node, bool addToSelection)
 
 void GraphView::ClearSelection()
 {
-	for (auto* node : nodes_)
+	for (auto& pair : nodeViewCache_)
 	{
-		node->state_ &= ~NodeStateFlag_Selected;
+		pair.second->state_ &= ~NodeStateFlag_Selected;
 	}
 }
 
 void GraphView::DragSelectedNodes(ImVec2 worldDelta)
 {
-	for (auto* node : nodes_)
+	for (auto& pair : nodeViewCache_)
 	{
+		NodeView* node = pair.second;
 		if (node->state_ & NodeStateFlag_Selected)
 		{
 			node->TranslateNode(worldDelta, false);

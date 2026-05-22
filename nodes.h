@@ -444,7 +444,7 @@ namespace ImGui
 
 		////////////////////////////////////////////////////////////////////////////////
 
-		ImVector<NodeView*> nodes_;
+		// nodes_ removed - now using nodeViewCache_ instead
 		ImVector<NodeViewDesc> nodes_desc_;
         ImVector<NodesConnectionPair> nodes_connections_;
         std::unordered_map<std::pair<void*, void*>, NodesConnectionPair*, PairHash> connection_lookup_;
@@ -511,7 +511,8 @@ namespace ImGui
 		}
 
 		// Cache of computed geometry values (connector positions, text metrics, bounding boxes) for all nodes
-		std::unordered_map<int, NodeView*> nodeViewCache_; 
+		// Using std::map (not unordered_map) to preserve insertion order for correct hit testing
+		std::map<int, NodeView*> nodeViewCache_; 
 
 		// Retrieves cached NodeView for the given nodeID, or creates and caches it if not found
 		NodeView* GetNodeView(const GraphData::Node& dataNode, ImVec2 position);
@@ -610,9 +611,9 @@ namespace ImGui
 
 		~GraphView()
 		{
-			for (int node_idx = 0; node_idx < nodes_.size(); ++node_idx)
+			for (auto& pair : nodeViewCache_) 
 			{
-				NodeView* node = nodes_[node_idx];
+				NodeView* node = pair.second;
 
 				for (int input_idx = 0; input_idx < node->inputs_.size(); ++input_idx)
 					delete node->inputs_[input_idx];

@@ -35,8 +35,9 @@ ImVec2 CalculateNodesBounds(const ImGui::GraphView& graphView, ImVec2& outMin, I
     outMin = ImVec2(std::numeric_limits<float>::max(), std::numeric_limits<float>::max());
     outMax = ImVec2(std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest());
 
-    for (const auto* node : graphView.nodes_)
+    for (const std::pair<const int, ImGui::NodeView*> pair : graphView.nodeViewCache_)
     {
+        const ImGui::NodeView* node = pair.second;
         outMin.x = ImMin(outMin.x, node->area_node_.Min.x);
         outMin.y = ImMin(outMin.y, node->area_node_.Min.y);
         outMax.x = ImMax(outMax.x, node->area_node_.Max.x);
@@ -55,62 +56,62 @@ void CreateNodesGrid(ImGui::GraphView& graphView, int n, int rowLength = 10)
 }
 */
 
+//DELETE ME
 // NEW IMPLEMENTATION: Uses DataModel + LayoutEngine architecture
-void CreateNodesFromArchitecture(
-    ImGui::GraphView& graphView,
-    const GraphData::DataModel& dataModel,
-    const LayoutEngine& layoutEngine)
-{
-    printf("CreateNodesFromArchitecture: Creating %zu view nodes from data model\n",
-           dataModel.GetNodeCount());
+//void CreateNodesFromArchitecture(
+//    ImGui::GraphView& graphView,
+//    const GraphData::DataModel& dataModel,
+//    const LayoutEngine& layoutEngine)
+//{
+//    printf("CreateNodesFromArchitecture: Creating %zu view nodes from data model\n",
+//           dataModel.GetNodeCount());
+//
+//    // Create ImGui nodes from data model + layout
+//    for (const auto& dataNode : dataModel.GetNodes())
+//    {
+//        // Get position from layout engine
+//        ImVec2 position = layoutEngine.GetNodePosition(dataNode.id);
+//
+//        // Create visual node from description
+//        ImGui::NodeView* viewNode =
+//            graphView.CreateNodeFromDesc(&graphView.nodes_desc_[0], position);
+//
+//        graphView.nodes_.push_back(viewNode);
+//    }
+//
+//    // Create connections from data model
+//    for (const auto& conn : dataModel.GetConnections())
+//    {
+//        // Find the ImGui nodes corresponding to the data model node IDs
+//        if (conn.sourceNodeId >= (int)graphView.nodes_.size() ||
+//            conn.targetNodeId >= (int)graphView.nodes_.size())
+//        {
+//            printf("Warning: Invalid connection %d->%d\n",
+//                   conn.sourceNodeId, conn.targetNodeId);
+//            continue;
+//        }
+//
+//        ImGui::NodeView* srcNode = graphView.nodes_[conn.sourceNodeId];
+//        ImGui::NodeView* dstNode = graphView.nodes_[conn.targetNodeId];
+//
+//        // Create connection
+//        ImGui::NodesConnectionPair connPair;
+//        connPair.input = dstNode->inputs_[conn.targetPortIndex];
+//        connPair.output = srcNode->outputs_[conn.sourcePortIndex];
+//        connPair.input->connections_++;
+//        connPair.output->connections_++;
+//        connPair.state = ImGui::ImGuiNodesConnectionStateFlag_Default;
+//
+//        graphView.nodes_connections_.push_back(connPair);
+//        graphView.connection_lookup_[{connPair.input, connPair.output}] =
+//            &graphView.nodes_connections_.back();
+//    }
+//
+//    printf("Created %zu visual nodes and %zu connections\n",
+//        graphView.nodes_.size(), graphView.nodes_connections_.size());
+//}
+//
 
-    // Create ImGui nodes from data model + layout
-    for (const auto& dataNode : dataModel.GetNodes())
-    {
-        // Get position from layout engine
-        ImVec2 position = layoutEngine.GetNodePosition(dataNode.id);
-
-        // Create visual node from description
-        ImGui::NodeView* viewNode =
-            graphView.CreateNodeFromDesc(&graphView.nodes_desc_[0], position);
-
-        graphView.nodes_.push_back(viewNode);
-    }
-
-    // Create connections from data model
-    for (const auto& conn : dataModel.GetConnections())
-    {
-        // Find the ImGui nodes corresponding to the data model node IDs
-        if (conn.sourceNodeId >= (int)graphView.nodes_.size() ||
-            conn.targetNodeId >= (int)graphView.nodes_.size())
-        {
-            printf("Warning: Invalid connection %d->%d\n",
-                   conn.sourceNodeId, conn.targetNodeId);
-            continue;
-        }
-
-        ImGui::NodeView* srcNode = graphView.nodes_[conn.sourceNodeId];
-        ImGui::NodeView* dstNode = graphView.nodes_[conn.targetNodeId];
-
-        // Create connection
-        ImGui::NodesConnectionPair connPair;
-        connPair.input = dstNode->inputs_[conn.targetPortIndex];
-        connPair.output = srcNode->outputs_[conn.sourcePortIndex];
-        connPair.input->connections_++;
-        connPair.output->connections_++;
-        connPair.state = ImGui::ImGuiNodesConnectionStateFlag_Default;
-
-        graphView.nodes_connections_.push_back(connPair);
-        graphView.connection_lookup_[{connPair.input, connPair.output}] =
-            &graphView.nodes_connections_.back();
-    }
-
-    printf("Created %zu visual nodes and %zu connections\n",
-        graphView.nodes_.size(), graphView.nodes_connections_.size());
-}
-
-
-//int main(int, char**)
 int main(int, char**)
 {
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER | SDL_INIT_GAMECONTROLLER) != 0)
@@ -262,7 +263,7 @@ int main(int, char**)
             layoutEngine->ComputeLayout(*dataModel);
 
             // Step 3: Bridge - Create ImGui nodes from new architecture
-            CreateNodesFromArchitecture(graphView, *dataModel, *layoutEngine);
+            //CreateNodesFromArchitecture(graphView, *dataModel, *layoutEngine); //DELETE ME
             //Below will replace the need for a bridge
             graphView.SetDataModel(dataModel);
             graphView.SetLayoutengine(layoutEngine);
@@ -276,28 +277,16 @@ int main(int, char**)
             printf("LayoutEngine bounds: Min(%.1f, %.1f) Max(%.1f, %.1f)\n",
                    worldBounds.Min.x, worldBounds.Min.y, worldBounds.Max.x, worldBounds.Max.y);
 
-            // Debug: Calculate actual node bounds from created nodes
-            ImVec2 boundsMin, boundsMax;
-            ImVec2 boundsSize = CalculateNodesBounds(graphView, boundsMin, boundsMax);
-            printf("Actual node bounds BEFORE offset: Min(%.1f, %.1f) Max(%.1f, %.1f) Size(%.1f, %.1f)\n",
-                   boundsMin.x, boundsMin.y, boundsMax.x, boundsMax.y, boundsSize.x, boundsSize.y);
+            // OLD: Debug code that calculated bounds from nodeViewCache (which is empty at init)
+            //ImVec2 boundsMin, boundsMax;
+            //ImVec2 boundsSize = CalculateNodesBounds(graphView, boundsMin, boundsMax);
+            //printf("Actual node bounds: Min(%.1f, %.1f) Max(%.1f, %.1f) Size(%.1f, %.1f)\n",
+            //       boundsMin.x, boundsMin.y, boundsMax.x, boundsMax.y, boundsSize.x, boundsSize.y);
+            //width = (int)boundsSize.x;
+            //height = (int)boundsSize.y;
+            //printf("Updated world size to actual bounds: %dx%d\n", width, height);
 
-            //Offset all nodes so they start at (0,0)
-            ImVec2 offset = ImVec2(0, 0) - boundsMin;
-            for (auto* node : graphView.nodes_) {
-                node->TranslateNode(offset, false);
-            }
-            printf("Offset all nodes by (%.1f, %.1f) to start at origin\n", offset.x, offset.y);
 
-            // Recalculate bounds after offset
-            boundsSize = CalculateNodesBounds(graphView, boundsMin, boundsMax);
-            printf("Actual node bounds AFTER offset: Min(%.1f, %.1f) Max(%.1f, %.1f) Size(%.1f, %.1f)\n",
-                   boundsMin.x, boundsMin.y, boundsMax.x, boundsMax.y, boundsSize.x, boundsSize.y);
-
-            // Update world size to match actual node bounds (more accurate than layout engine estimate)
-            width = (int)boundsSize.x;
-            height = (int)boundsSize.y;
-            printf("Updated world size to actual bounds: %dx%d\n", width, height);
 
             printf("=== NEW Architecture initialized successfully ===\n\n");
 
