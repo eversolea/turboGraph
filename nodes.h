@@ -512,10 +512,16 @@ namespace ImGui
 
 		// Cache of computed geometry values (connector positions, text metrics, bounding boxes) for all nodes
 		// Using std::map (not unordered_map) to preserve insertion order for correct hit testing
-		std::map<int, NodeView*> nodeViewCache_; 
+		std::map<int, NodeView*> nodeViewCache_;
+
+		// Flag to track if connection cache is valid (invalidate when DataModel connections change)
+		bool connectionCacheValid_ = false;
 
 		// Retrieves cached NodeView for the given nodeID, or creates and caches it if not found
 		NodeView* GetNodeView(const GraphData::Node& dataNode, ImVec2 position);
+
+		// Builds connection cache from DataModel (avoids 2M map lookups per frame)
+		void BuildConnectionCache();
 
 		// Helper to map DataModel PortType to ImGui ConnectorType
 		ImGuiNodesConnectorType MapPortTypeToConnectorType(GraphData::PortType portType);

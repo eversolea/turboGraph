@@ -56,62 +56,6 @@ void CreateNodesGrid(ImGui::GraphView& graphView, int n, int rowLength = 10)
 }
 */
 
-//DELETE ME
-// NEW IMPLEMENTATION: Uses DataModel + LayoutEngine architecture
-//void CreateNodesFromArchitecture(
-//    ImGui::GraphView& graphView,
-//    const GraphData::DataModel& dataModel,
-//    const LayoutEngine& layoutEngine)
-//{
-//    printf("CreateNodesFromArchitecture: Creating %zu view nodes from data model\n",
-//           dataModel.GetNodeCount());
-//
-//    // Create ImGui nodes from data model + layout
-//    for (const auto& dataNode : dataModel.GetNodes())
-//    {
-//        // Get position from layout engine
-//        ImVec2 position = layoutEngine.GetNodePosition(dataNode.id);
-//
-//        // Create visual node from description
-//        ImGui::NodeView* viewNode =
-//            graphView.CreateNodeFromDesc(&graphView.nodes_desc_[0], position);
-//
-//        graphView.nodes_.push_back(viewNode);
-//    }
-//
-//    // Create connections from data model
-//    for (const auto& conn : dataModel.GetConnections())
-//    {
-//        // Find the ImGui nodes corresponding to the data model node IDs
-//        if (conn.sourceNodeId >= (int)graphView.nodes_.size() ||
-//            conn.targetNodeId >= (int)graphView.nodes_.size())
-//        {
-//            printf("Warning: Invalid connection %d->%d\n",
-//                   conn.sourceNodeId, conn.targetNodeId);
-//            continue;
-//        }
-//
-//        ImGui::NodeView* srcNode = graphView.nodes_[conn.sourceNodeId];
-//        ImGui::NodeView* dstNode = graphView.nodes_[conn.targetNodeId];
-//
-//        // Create connection
-//        ImGui::NodesConnectionPair connPair;
-//        connPair.input = dstNode->inputs_[conn.targetPortIndex];
-//        connPair.output = srcNode->outputs_[conn.sourcePortIndex];
-//        connPair.input->connections_++;
-//        connPair.output->connections_++;
-//        connPair.state = ImGui::ImGuiNodesConnectionStateFlag_Default;
-//
-//        graphView.nodes_connections_.push_back(connPair);
-//        graphView.connection_lookup_[{connPair.input, connPair.output}] =
-//            &graphView.nodes_connections_.back();
-//    }
-//
-//    printf("Created %zu visual nodes and %zu connections\n",
-//        graphView.nodes_.size(), graphView.nodes_connections_.size());
-//}
-//
-
 int main(int, char**)
 {
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER | SDL_INIT_GAMECONTROLLER) != 0)
@@ -254,7 +198,7 @@ int main(int, char**)
 
             // Step 1: Create data model (simulated backend)
             dataModel = new GraphData::DataModel();
-            dataModel->CreateNodesGrid(200000,223);  // 1000 nodes, 33 per row
+            dataModel->CreateNodesGrid(9,3);  // 1000 nodes, 33 per row
 
             // Step 2: Create layout engine and compute positions
             layoutEngine = new LayoutEngine();
@@ -312,8 +256,17 @@ int main(int, char**)
             lastZoom = cameraZoom;
         }
 
+        // Check if any visible tiles are dirty (either from node changes or re-allocation)
+        bool anyTilesDirty = false;
+        for (Tile* tile : visibleTiles) {
+            if (tile->isDirty) {
+                anyTilesDirty = true;
+                break;
+            }
+        }
+
         // Render dirty tiles
-        if (nodesDirty) {
+        if (anyTilesDirty) {
             ImVec4 bg = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
 
             for (Tile* tile : visibleTiles) {
@@ -360,14 +313,17 @@ int main(int, char**)
                 tile->isDirty = false;
             }
 
-            // Evict old tiles if over memory limit (no compositing needed - done during display)
-            tileCache.EvictLRU();
-
             printf("Rendered %d tiles (%d allocated total)\n",
                    (int)visibleTiles.size(), tileCache.GetAllocatedTileCount());
 
             nodesDirty = false;
         }
+
+        // Evict old tiles if over memory limit (runs every frame, not just when rendering)
+        // This ensures newly visible tiles are properly marked as needing re-render
+        tileCache.EvictLRU();
+        //printf("After eviction: %d tiles still allocated (target was %d)\n",
+        //    tileCache.GetAllocatedTileCount(), tileCache.MAX_CACHED_TILES);
 
         // Render UI
         ImGui_ImplOpenGL3_NewFrame();

@@ -24,7 +24,7 @@ struct Tile {
 class TileCache {
 public:
     static const int TILE_SIZE = 8192;  // Fixed tile dimensions (8192x8192 = 256MB per tile)
-    static const int MAX_CACHED_TILES = 25;  // Fewer tiles needed due to larger size  
+    static const int MAX_CACHED_TILES = 66;  // Fewer tiles needed due to larger size  
 
     TileCache();
     ~TileCache();

@@ -178,6 +178,43 @@ namespace ImGui
 		}
 	}
 
+	// Builds connection cache from DataModel to avoid 2M map lookups per frame
+	void GraphView::BuildConnectionCache() {
+		nodes_connections_.clear();
+		connection_lookup_.clear();
+
+		// Build cached connections from DataModel (same logic as old ProcessNodes loop)
+		for (const auto& conn : dataModel->GetConnections()) {
+			// Look up cached NodeView objects for source and target
+			auto srcIt = nodeViewCache_.find(conn.sourceNodeId);
+			auto dstIt = nodeViewCache_.find(conn.targetNodeId);
+
+			// Skip if either node not in cache
+			if (srcIt == nodeViewCache_.end() || dstIt == nodeViewCache_.end())
+				continue;
+
+			NodeView* srcView = srcIt->second;
+			NodeView* dstView = dstIt->second;
+
+			// Validate port indices
+			if (conn.sourcePortIndex >= srcView->outputs_.size() ||
+				conn.targetPortIndex >= dstView->inputs_.size())
+				continue;
+
+			// Build connection pair with cached pointers
+			NodesConnectionPair connPair;
+			connPair.output_node = srcView;
+			connPair.output = srcView->outputs_[conn.sourcePortIndex];
+			connPair.input_node = dstView;
+			connPair.input = dstView->inputs_[conn.targetPortIndex];
+			connPair.state = ImGuiNodesConnectionStateFlag_Default;
+
+			nodes_connections_.push_back(connPair);
+			connection_lookup_[{connPair.input, connPair.output}] =
+				&nodes_connections_.back();
+		}
+	}
+
 	void GraphView::ProcessNodes()
 	{
 		ImDrawList* draw_list = ImGui::GetWindowDrawList();
@@ -193,45 +230,35 @@ namespace ImGui
 		int nodes_culled = 0;
 		int nodes_rendered = 0;
 
-        // Render connections directly from DataModel (no pre-populated array)
-        for (const auto& conn : dataModel->GetConnections())
+        // Build connection cache if needed (avoids 2M map lookups per frame)
+        if (!connectionCacheValid_ || nodes_connections_.empty()) {
+            BuildConnectionCache();
+            connectionCacheValid_ = true;
+        }
+
+        // Render connections from cached array (fast!)
+        for (const auto& conn : nodes_connections_)
         {
-            // Look up cached NodeView objects for source and target
-            auto srcId = nodeViewCache_.find(conn.sourceNodeId);
-            auto dstId = nodeViewCache_.find(conn.targetNodeId);
-
-            // Skip if either node not in cache (shouldn't happen, but be safe)
-            if (srcId == nodeViewCache_.end() || dstId == nodeViewCache_.end())
-                continue;
-
-            NodeView* srcView = srcId->second;
-            NodeView* dstView = dstId->second;
-
-            // Validate port indices
-            if (conn.sourcePortIndex >= srcView->outputs_.size() ||
-                conn.targetPortIndex >= dstView->inputs_.size())
-                continue;
-
-            // Get connector positions and cull connections whose endpoints are outside culling rect
-            NodesOutput* output = srcView->outputs_[conn.sourcePortIndex];
-            NodesInput* input = dstView->inputs_[conn.targetPortIndex];
-
+            // Cull connections: skip if both endpoints outside culling rect
             if (use_culling)
             {
-                bool input_visible = culling_rect_.Contains(input->pos_);
-                bool output_visible = culling_rect_.Contains(output->pos_);
+                bool input_visible = culling_rect_.Contains(conn.input->pos_);
+                bool output_visible = culling_rect_.Contains(conn.output->pos_);
                 if (!input_visible && !output_visible)
-                    continue;  // Both endpoints outside culling rect, skip this connection
+                    continue;
             }
 
-            ImVec2 p1 = offset + (input->pos_ * scale_);
+            ImVec2 p1 = offset + (conn.input->pos_ * scale_);
             ImVec2 p2 = p1 + (ImVec2(-50.0f, 0.0f) * scale_);
 
-            ImVec2 p4 = offset + (output->pos_ * scale_);
+            ImVec2 p4 = offset + (conn.output->pos_ * scale_);
             ImVec2 p3 = p4 + (ImVec2(+50.0f, 0.0f) * scale_);
 
-            // TODO: Track hover state here (currently no state tracking, old architecture used ImGuiNodesConnectionStateFlag_Hovered)
-            draw_list->AddBezierCubic(p1, p2, p3, p4, ImColor(1.0f, 1.0f, 1.0f, 1.0f), 2.0f * scale_);
+            // Draw connection with state-based color
+            if (conn.state == ImGuiNodesConnectionStateFlag_Hovered)
+                draw_list->AddBezierCubic(p1, p2, p3, p4, ImColor(1.0f, 0.7f, 0.0f, 1.0f), 2.0f * scale_);
+            else
+                draw_list->AddBezierCubic(p1, p2, p3, p4, ImColor(1.0f, 1.0f, 1.0f, 1.0f), 2.0f * scale_);
         }
 
 		for (GraphData::Node dataNode : dataModel->GetNodes())

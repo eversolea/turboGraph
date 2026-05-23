@@ -172,8 +172,8 @@ void TileCache::EvictLRU() {
 
     // Evict multiple tiles until we're under the limit
     int tilesToEvict = allocatedCount - MAX_CACHED_TILES;
-    printf("Memory limit exceeded: %d/%d tiles allocated, evicting %d tiles\n",
-           allocatedCount, MAX_CACHED_TILES, tilesToEvict);
+    //printf("Memory limit exceeded: %d/%d tiles allocated, evicting %d tiles\n",
+    //       allocatedCount, MAX_CACHED_TILES, tilesToEvict);
 
     for (int i = 0; i < tilesToEvict; ++i) {
         // Find least recently used tile
