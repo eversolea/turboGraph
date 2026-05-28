@@ -91,11 +91,15 @@ namespace ImGui
 
 	////////////////////////////////////////////////////////////////////////////////
 
+	// String buffer sizes
+	static const int ImGuiNodesNamesMaxLen = 32;
+	static const int ImGuiNodesConnectionsMaxNumber = 16;
+
 	// connector text name heights factors
 	static const float ImGuiNodesConnectorDotDiameter = 0.7f; // connectors dot diameter
 	static const float ImGuiNodesConnectorDotPadding = 0.35f; // connectors dot left/right sides padding
 	static const float ImGuiNodesConnectorDistance = 1.5f; // vertical distance between connectors centers
-	
+
 	// title text name heights factors
 	static const float ImGuiNodesHSeparation = 1.7f; // extra horizontal separation inbetween IOs
 	static const float ImGuiNodesVSeparation = 1.5f; // total IOs area separation from title and node bottom edge
@@ -123,7 +127,7 @@ namespace ImGui
 		ImGuiNodesConnectorState state_;
         NodeView* owner;
         uint8_t   connections_;
-		const char* name_;
+		char name_[ImGuiNodesNamesMaxLen];
 
 		inline void TranslateInput(ImVec2 delta)
 		{
@@ -159,6 +163,7 @@ namespace ImGui
 			else
 				draw_list->AddCircle((pos_ * scale) + offset, (ImGuiNodesConnectorDotDiameter * 0.5f) * area_name_.GetHeight() * scale, color);
 
+
 			ImGui::SetCursorScreenPos((area_name_.Min * scale) + offset);
 			ImGui::Text(name_);
 		}
@@ -167,7 +172,8 @@ namespace ImGui
 		{
 			type_ = type;
 			state_ = ImGuiNodesConnectorStateFlag_Default;
-			name_ = name;
+			strncpy(name_, name, ImGuiNodesNamesMaxLen - 1);
+			name_[ImGuiNodesNamesMaxLen - 1] = '\0';
 
 			area_name_.Min = ImVec2(0.0f, 0.0f);
 			area_name_.Max = ImGui::CalcTextSize(name);
@@ -198,7 +204,7 @@ namespace ImGui
 		ImRect area_name_;
 		ImGuiNodesConnectorType type_;
 		ImGuiNodesConnectorState state_;
-		const char* name_;
+		char name_[ImGuiNodesNamesMaxLen];
 		unsigned int connections_;
 
 		inline void TranslateOutput(ImVec2 delta)
@@ -244,7 +250,8 @@ namespace ImGui
 			type_ = type;
 			state_ = ImGuiNodesConnectorStateFlag_Default;
 			connections_ = 0;
-			name_ = name;
+			strncpy(name_, name, ImGuiNodesNamesMaxLen - 1);
+			name_[ImGuiNodesNamesMaxLen - 1] = '\0';
 
 			area_name_.Min = ImVec2(0.0f, 0.0f) - ImGui::CalcTextSize(name);
 			area_name_.Max = ImVec2(0.0f, 0.0f);
@@ -397,9 +404,6 @@ namespace ImGui
 
 	////////////////////////////////////////////////////////////////////////////////
 
-	static const int ImGuiNodesNamesMaxLen = 32;
-	static const int ImGuiNodesConnectionsMaxNumber = 16;
-
 	struct ImGuiNodesConnectionDesc
 	{
 		char name_[ImGuiNodesNamesMaxLen];
@@ -452,7 +456,7 @@ namespace ImGui
 		////////////////////////////////////////////////////////////////////////////////
 	
 	public:
-		bool UpdateCanvasGeometry(ImDrawList* draw_list);
+		bool UpdateCanvasGeometry(ImDrawList*	draw_list);
 		NodeView* UpdateNodesFromCanvas();
         NodesConnectionPair* UpdateConnectionsFromCanvas();
         NodeView* CreateNodeFromDesc(NodeViewDesc* desc, ImVec2 pos);

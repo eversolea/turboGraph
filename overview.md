@@ -873,7 +873,7 @@ if (!culling_rect_.Overlaps(node->area_node_))
 
 ## Current ToDo's
 
-2. Get rid of adapter
+1. Fix apsect ratio bug
 2. Get subgraph working without layout change, then implement re-layout algorithm in layoutEngine
 0. Use GPU for ProcessNodes->RenderToTile rendering, not CPU (drawlist uses cpu). Will be big task
 3. Once patrick finishes SPH+nbody simulation, implement that

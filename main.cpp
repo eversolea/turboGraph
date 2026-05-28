@@ -181,7 +181,7 @@ int main(int, char**)
 
         // Camera state (declared here so visible tiles can be calculated)
         static ImVec2 cameraOffset = ImVec2(0.0f, 0.0f);
-        static float cameraZoom = 1.0f;  // 1.0 = show entire world, >1.0 = zoom in, <1.0 = zoom out
+        static float cameraZoom = 0.5f;  // Start zoomed out (will auto-fit on first scroll)
 
         // Track Node Editor window size from previous frame for tile visibility
         static ImVec2 nodeEditorSize = ImVec2((float)window_width, (float)window_height);
@@ -198,12 +198,12 @@ int main(int, char**)
 
             // Step 1: Create data model (simulated backend)
             dataModel = new GraphData::DataModel();
-            dataModel->CreateNodesGrid(9,3);  // 1000 nodes, 33 per row
+            dataModel->CreateNodesGrid(49,7);  // 1000 nodes, 33 per row
 
             // Step 2: Create layout engine and compute positions
             layoutEngine = new LayoutEngine();
-            layoutEngine->SetGridParameters(150.0f, 50.0f, 50.0f, 50.0f, 33);
-            layoutEngine->SetNodesPerRow(447);
+            layoutEngine->SetGridParameters(150.0f, 200.0f, 35.0f, 0.0f, 7); //33 for 200k
+            layoutEngine->SetNodesPerRow(7); //447 for 200k
             layoutEngine->ComputeLayout(*dataModel);
 
             // Step 3: Bridge - Create ImGui nodes from new architecture
@@ -351,14 +351,14 @@ int main(int, char**)
 
         for (Tile* tile : visibleTiles) {
             // Transform tile world bounds to screen space
-            // screen_pos = (world_pos - cameraOffset) * (viewport_size / world_size) * cameraZoom + windowPos
+            // screen_pos = (world_pos - cameraOffset) * cameraZoom + windowPos
 
             ImVec2 tileWorldMin = tile->worldBounds.Min;
             ImVec2 tileWorldMax = tile->worldBounds.Max;
 
-            // Apply camera transform: translate and scale
-            ImVec2 tileScreenMin = (tileWorldMin - cameraOffset) * cameraZoom * (regionAvail / ImVec2((float)width, (float)height)) + windowPos;
-            ImVec2 tileScreenMax = (tileWorldMax - cameraOffset) * cameraZoom * (regionAvail / ImVec2((float)width, (float)height)) + windowPos;
+            // Apply camera transform: translate and scale (maintain aspect ratio!)
+            ImVec2 tileScreenMin = (tileWorldMin - cameraOffset) * cameraZoom + windowPos;
+            ImVec2 tileScreenMax = (tileWorldMax - cameraOffset) * cameraZoom + windowPos;
 
             // Clip to viewport
             ImVec2 viewportMin = windowPos;
@@ -391,44 +391,49 @@ int main(int, char**)
             float zoomDelta = ImGui::GetIO().MouseWheel * 0.1f;
             float oldZoom = cameraZoom;
             cameraZoom *= (1.0f + zoomDelta);
-            // Clamp zoom: 1.0 = entire world fits in viewport, 10.0 = zoomed in 10x
-            // Don't allow zooming out past 1.0 (showing more than the entire world)
-            cameraZoom = ImMax(1.0f, ImMin(cameraZoom, 10.0f)); // Clamp zoom [1.0x to 10x]
-     
-            // Zoom towards mouse cursor position (keep point under cursor stationary)
+
+            // Calculate minimum zoom to fit entire world in viewport
+            float minZoomX = regionAvail.x / (float)width;
+            float minZoomY = regionAvail.y / (float)height;
+            float minZoom = ImMin(minZoomX, minZoomY);  // Fit both dimensions
+
+            // Clamp zoom: minZoom = entire world visible, 10.0 = zoomed in 10x
+            cameraZoom = ImMax(minZoom, ImMin(cameraZoom, 10.0f));
+
+            // Zoom towards mouse cursor position (keep world point under cursor stationary)
             ImVec2 mousePos = ImGui::GetIO().MousePos;
-            ImVec2 windowPos = ImGui::GetWindowPos();
-            ImVec2 contentMin = ImGui::GetWindowContentRegionMin();
-            ImVec2 localMousePos = ImVec2(
-                mousePos.x - windowPos.x - contentMin.x,
-                mousePos.y - windowPos.y - contentMin.y
+            ImVec2 canvasPos = windowPos;  // Use the canvas position from earlier
+
+            // Mouse position relative to canvas
+            ImVec2 mouseLocalPos = ImVec2(
+                mousePos.x - canvasPos.x,
+                mousePos.y - canvasPos.y
             );
-     
-            // Calculate mouse position in normalized texture coordinates [0,1]
-            ImVec2 mouseUV = ImVec2(
-                localMousePos.x / regionAvail.x,
-                localMousePos.y / regionAvail.y
+
+            // World position at cursor before zoom: worldPos = cameraOffset + (mouseLocalPos / oldZoom)
+            ImVec2 worldPosAtCursor = ImVec2(
+                cameraOffset.x + mouseLocalPos.x / oldZoom,
+                cameraOffset.y + mouseLocalPos.y / oldZoom
             );
-     
-            // Adjust camera offset to keep point under cursor fixed
-            float zoomRatio = cameraZoom / oldZoom - 1.0f;
-            cameraOffset.x += mouseUV.x * (float)width * zoomRatio / cameraZoom;
-            cameraOffset.y += mouseUV.y * (float)height * zoomRatio / cameraZoom;
+
+            // After zoom, adjust camera so same world point stays under cursor
+            cameraOffset.x = worldPosAtCursor.x - mouseLocalPos.x / cameraZoom;
+            cameraOffset.y = worldPosAtCursor.y - mouseLocalPos.y / cameraZoom;
         }
-     
-        // Clamp camera bounds to prevent panning/zooming outside texture
-        // Calculate visible texture size in texture space based on zoom
-        float visibleWidth = (float)width / cameraZoom;
-        float visibleHeight = (float)height / cameraZoom;
-        
-        // Clamp offset so we never show outside [0, 0] to [width, height]
-        // When zoomed out (zoom < 1), prevent showing past edges
-        // When zoomed in (zoom > 1), allow panning but don't go past edges
-        float maxOffsetX = ImMax(0.0f, (float)width - visibleWidth);
-        float maxOffsetY = ImMax(0.0f, (float)height - visibleHeight);
-        
-        cameraOffset.x = ImClamp(cameraOffset.x, 0.0f, maxOffsetX);
-        cameraOffset.y = ImClamp(cameraOffset.y, 0.0f, maxOffsetY);
+
+        // Clamp camera bounds to prevent showing empty space beyond world edges
+        // With 1:1 pixel mapping: visibleWorldSize = viewportSize / zoom
+        float visibleWorldWidth = regionAvail.x / cameraZoom;
+        float visibleWorldHeight = regionAvail.y / cameraZoom;
+
+        // Clamp so we never show beyond [0,0] to [width, height]
+        // Min offset: when right/bottom edge of viewport reaches world right/bottom
+        // Max offset: 0 (world starts at top-left of viewport)
+        float minOffsetX = ImMax(0.0f, (float)width - visibleWorldWidth);
+        float minOffsetY = ImMax(0.0f, (float)height - visibleWorldHeight);
+
+        cameraOffset.x = ImClamp(cameraOffset.x, 0.0f, minOffsetX);
+        cameraOffset.y = ImClamp(cameraOffset.y, 0.0f, minOffsetY);
 
         // NOTE: We don't mark tiles dirty when camera changes!
         // Tiles are pre-rendered and cached. Camera movement just changes which tiles we display.

@@ -230,10 +230,27 @@ namespace ImGui
 		int nodes_culled = 0;
 		int nodes_rendered = 0;
 
+		// First pass: Render all nodes (this creates NodeViews in cache if needed)
+		for (GraphData::Node dataNode : dataModel->GetNodes())
+		{
+			// Get position + size from LayoutEngine
+			ImVec2 pos = layoutEngine->GetNodePosition(dataNode.id);
+
+			NodeView* viewNode = GetNodeView(dataNode, pos);
+
+			// culling world space nodes out if outside of tile space
+			if (use_culling && !culling_rect_.Overlaps(viewNode->area_node_)) {
+				nodes_culled++;
+				continue;
+			}
+			nodes_rendered++;
+			viewNode->DrawNode(draw_list, offset, scale_);
+		}
+
+        // Second pass: Render connections (now that all NodeViews exist)
         // Build connection cache if needed (avoids 2M map lookups per frame)
-        if (!connectionCacheValid_ || nodes_connections_.empty()) {
+        if (!connectionCacheValid_) {
             BuildConnectionCache();
-            connectionCacheValid_ = true;
         }
 
         // Render connections from cached array (fast!)
@@ -260,22 +277,6 @@ namespace ImGui
             else
                 draw_list->AddBezierCubic(p1, p2, p3, p4, ImColor(1.0f, 1.0f, 1.0f, 1.0f), 2.0f * scale_);
         }
-
-		for (GraphData::Node dataNode : dataModel->GetNodes())
-		{
-			// Get position + size from LayoutEngine
-			ImVec2 pos = layoutEngine->GetNodePosition(dataNode.id);
-
-			NodeView* viewNode = GetNodeView(dataNode, pos);
-
-			// culling world space nodes out if outside of tile space
-			if (use_culling && !culling_rect_.Overlaps(viewNode->area_node_)) {
-				nodes_culled++;
-				continue;
-			}
-			nodes_rendered++;
-			viewNode->DrawNode(draw_list, offset, scale_);
-		}
 
 		//DELETE ME
 		//for (int node_idx = 0; node_idx < nodes_.size(); ++node_idx)
