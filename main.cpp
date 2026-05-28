@@ -465,11 +465,48 @@ int main(int, char**)
 
             // Select node (Left mouse click)
             if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-                ImGui::NodeView* clickedNode = graphView.GetNodeAt(mouseWorld);
+                // First check if Shift+clicked on subgraph boundary (to collapse)
+                int expandedSubgraphId = graphView.GetExpandedSubgraphAt(mouseWorld);
 
-                if (clickedNode) {
-                    // Check if this is an expandable node
-                    if (clickedNode->isExpandable) {
+                if (expandedSubgraphId != -1 && ImGui::GetIO().KeyShift) {
+                    // Clicked on subgraph boundary - collapse it
+                    // 1. Capture old layout state
+                    std::map<int, ImVec2> oldPositions = layoutEngine->nodePositions_;
+
+                    // 2. Collapse the subgraph
+                    layoutEngine->CollapseNode(expandedSubgraphId);
+
+                    // 3. Recompute layout
+                    layoutEngine->ComputeLayout(*dataModel);
+
+                    // 4. Find which regions changed
+                    std::vector<ImRect> changedRegions = layoutEngine->GetChangedRegions(oldPositions);
+
+                    // 5. Mark only affected tiles dirty
+                    for (const ImRect& region : changedRegions) {
+                        tileCache.MarkDirty(region);
+                    }
+
+                    // 6. Clear node view cache
+                    for (auto& pair : graphView.nodeViewCache_) {
+                        delete pair.second;
+                    }
+                    graphView.nodeViewCache_.clear();
+
+                    // 7. Invalidate connection cache
+                    graphView.connectionCacheValid_ = false;
+
+                    // 8. Trigger re-render
+                    nodesDirty = true;
+                    needsRender = true;
+                }
+                else {
+                    // Not on subgraph boundary, check if clicked on a node
+                    ImGui::NodeView* clickedNode = graphView.GetNodeAt(mouseWorld);
+
+                    if (clickedNode) {
+                        // Check if this is an expandable node
+                        if (clickedNode->isExpandable) {
                         // 1. Capture old layout state for dirty region detection
                         std::map<int, ImVec2> oldPositions = layoutEngine->nodePositions_;
 
@@ -487,23 +524,33 @@ int main(int, char**)
                             tileCache.MarkDirty(region);
                         }
 
-                        // 6. Trigger re-render (NodeView cache auto-updates on next render)
+                        // 6. Clear node view cache (nodes appeared/disappeared)
+                        for (auto& pair : graphView.nodeViewCache_) {
+                            delete pair.second;
+                        }
+                        graphView.nodeViewCache_.clear();
+
+                        // 7. Invalidate connection cache (connections need to remap)
+                        graphView.connectionCacheValid_ = false;
+
+                        // 8. Trigger re-render
                         nodesDirty = true;
                         needsRender = true;
-                    } else {
-                        // Select node (hold Ctrl to add to selection)
-                        bool addToSelection = ImGui::GetIO().KeyCtrl;
-                        graphView.SelectNode(clickedNode, addToSelection);
+                        } else {
+                            // Select node (hold Ctrl to add to selection)
+                            bool addToSelection = ImGui::GetIO().KeyCtrl;
+                            graphView.SelectNode(clickedNode, addToSelection);
 
-                        // Mark tiles containing this node dirty
-                        tileCache.MarkDirty(clickedNode->area_node_);
-                        nodesDirty = true;
+                            // Mark tiles containing this node dirty
+                            tileCache.MarkDirty(clickedNode->area_node_);
+                            nodesDirty = true;
+                            needsRender = true;
+                        }
+                    } else {
+                        // Clicked empty space - clear selection
+                        graphView.ClearSelection();
                         needsRender = true;
                     }
-                } else {
-                    // Clicked empty space - clear selection
-                    graphView.ClearSelection();
-                    needsRender = true;
                 }
             }
 

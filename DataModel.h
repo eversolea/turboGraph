@@ -43,6 +43,12 @@ struct Node {
     int parentId = -1;              // -1 means root level node (data)
     std::vector<int> childNodeIds;  // IDs of child nodes (data)
 
+    // Port mapping: which parent ports this child represents
+    // Value -1 = internal-only port (no parent connection)
+    // Value >= 0 = represents parent port at that index
+    std::vector<int> parentInputPortMap;   // Maps child input[i] → parent input[parentInputPortMap[i]]
+    std::vector<int> parentOutputPortMap;  // Maps child output[i] → parent output[parentOutputPortMap[i]]
+
     Node() : id(-1) {}
     Node(int nodeId, const std::string& nodeName)
         : id(nodeId), name(nodeName) {}
@@ -89,6 +95,11 @@ public:
 
     // Test data generation
     void CreateTestHierarchy();
+
+    // Port mapping helpers (for connection substitution)
+    const Node* FindChildProvidingOutputPort(int parentId, int parentPortIdx) const;
+    const Node* FindChildAcceptingInputPort(int parentId, int parentPortIdx) const;
+    int FindChildPortIndex(const std::vector<int>& portMap, int parentPortIdx) const;
 
     // Queries
     const std::vector<Node>& GetNodes() const { return nodes_; }

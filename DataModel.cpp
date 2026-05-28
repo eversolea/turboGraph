@@ -110,106 +110,174 @@ bool DataModel::IsValidConnection(const Connection& conn) const {
 void DataModel::CreateTestHierarchy() {
     Clear();
 
-    // Create root node 1 (expandable, with 3 children)
-    Node root1;
-    root1.id = nextNodeId_++;
-    root1.name = "Root Node 1";
-    root1.isExpandable = true;
-    root1.parentId = -1;
-    root1.inputs.push_back(Port("Float", PortType::FLOAT));
-    root1.outputs.push_back(Port("Float", PortType::FLOAT));
+    // Pattern A (Pipeline) Test:
+    // Node 1 → Node 2 (expandable) → Node 3
+    // Node 2 expands into: Node 4 → Node 5 → Node 7
+    //                              Node 6 ↗
 
-    // Create root node 2 (no children)
-    Node root2;
-    root2.id = nextNodeId_++;
-    root2.name = "Root Node 2";
-    root2.isExpandable = false;
-    root2.parentId = -1;
-    root2.inputs.push_back(Port("Float", PortType::FLOAT));
-    root2.outputs.push_back(Port("Float", PortType::FLOAT));
+    // Root Node 1
+    Node node1;
+    node1.id = nextNodeId_++;
+    node1.name = "Node 1";
+    node1.isExpandable = false;
+    node1.parentId = -1;
+    node1.inputs.push_back(Port("Int", PortType::INT));
+    node1.outputs.push_back(Port("Int", PortType::INT));
 
-    // Create root node 3 (expandable, with 2 children)
-    Node root3;
-    root3.id = nextNodeId_++;
-    root3.name = "Root Node 3";
-    root3.isExpandable = true;
-    root3.parentId = -1;
-    root3.inputs.push_back(Port("Float", PortType::FLOAT));
-    root3.outputs.push_back(Port("Float", PortType::FLOAT));
+    // Root Node 2 (expandable, with 4 children in pipeline)
+    Node node2;
+    node2.id = nextNodeId_++;
+    node2.name = "Node 2";
+    node2.isExpandable = true;
+    node2.parentId = -1;
+    node2.inputs.push_back(Port("Int", PortType::INT));
+    node2.outputs.push_back(Port("Float", PortType::FLOAT));
 
-    // Children of root1
-    Node child1_1;
-    child1_1.id = nextNodeId_++;
-    child1_1.name = "Child 1.1";
-    child1_1.isExpandable = false;
-    child1_1.parentId = root1.id;
-    child1_1.inputs.push_back(Port("Float", PortType::FLOAT));
-    child1_1.outputs.push_back(Port("Float", PortType::FLOAT));
+    // Root Node 3
+    Node node3;
+    node3.id = nextNodeId_++;
+    node3.name = "Node 3";
+    node3.isExpandable = false;
+    node3.parentId = -1;
+    node3.inputs.push_back(Port("Float", PortType::FLOAT));
+    node3.outputs.push_back(Port("Float", PortType::FLOAT));
 
-    Node child1_2;
-    child1_2.id = nextNodeId_++;
-    child1_2.name = "Child 1.2";
-    child1_2.isExpandable = false;
-    child1_2.parentId = root1.id;
-    child1_2.inputs.push_back(Port("Float", PortType::FLOAT));
-    child1_2.outputs.push_back(Port("Float", PortType::FLOAT));
+    // Children of Node 2 (Pattern A: Pipeline)
 
-    Node child1_3;
-    child1_3.id = nextNodeId_++;
-    child1_3.name = "Child 1.3";
-    child1_3.isExpandable = false;
-    child1_3.parentId = root1.id;
-    child1_3.inputs.push_back(Port("Float", PortType::FLOAT));
-    child1_3.outputs.push_back(Port("Float", PortType::FLOAT));
+    // Node 4: First child (accepts parent input)
+    Node node4;
+    node4.id = nextNodeId_++;
+    node4.name = "Node 4";
+    node4.isExpandable = false;
+    node4.parentId = node2.id;
+    node4.inputs.push_back(Port("Int", PortType::INT));
+    node4.outputs.push_back(Port("Bool", PortType::BOOL));
+    node4.outputs.push_back(Port("Float", PortType::FLOAT));
+    // Port mapping: input[0] represents parent input[0], outputs are internal
+    node4.parentInputPortMap = {0};      // input[0] = parent input[0]
+    node4.parentOutputPortMap = {-1, -1}; // both outputs are internal
 
-    // Update root1 with child IDs
-    root1.childNodeIds.push_back(child1_1.id);
-    root1.childNodeIds.push_back(child1_2.id);
-    root1.childNodeIds.push_back(child1_3.id);
+    // Node 5: Middle child (internal connections only)
+    Node node5;
+    node5.id = nextNodeId_++;
+    node5.name = "Node 5";
+    node5.isExpandable = false;
+    node5.parentId = node2.id;
+    node5.inputs.push_back(Port("Bool", PortType::BOOL));
+    node5.outputs.push_back(Port("Int", PortType::INT));
+    // Port mapping: all internal
+    node5.parentInputPortMap = {-1};  // input from Node 4
+    node5.parentOutputPortMap = {-1}; // output to Node 7
 
-    // Children of root3
-    Node child3_1;
-    child3_1.id = nextNodeId_++;
-    child3_1.name = "Child 3.1";
-    child3_1.isExpandable = false;
-    child3_1.parentId = root3.id;
-    child3_1.inputs.push_back(Port("Float", PortType::FLOAT));
-    child3_1.outputs.push_back(Port("Float", PortType::FLOAT));
+    // Node 6: Middle child (internal connections only)
+    Node node6;
+    node6.id = nextNodeId_++;
+    node6.name = "Node 6";
+    node6.isExpandable = false;
+    node6.parentId = node2.id;
+    node6.inputs.push_back(Port("Float", PortType::FLOAT));
+    node6.outputs.push_back(Port("Int", PortType::INT));
+    // Port mapping: all internal
+    node6.parentInputPortMap = {-1};  // input from Node 4
+    node6.parentOutputPortMap = {-1}; // output to Node 7
 
-    Node child3_2;
-    child3_2.id = nextNodeId_++;
-    child3_2.name = "Child 3.2";
-    child3_2.isExpandable = false;
-    child3_2.parentId = root3.id;
-    child3_2.inputs.push_back(Port("Float", PortType::FLOAT));
-    child3_2.outputs.push_back(Port("Float", PortType::FLOAT));
+    // Node 7: Last child (provides parent output)
+    Node node7;
+    node7.id = nextNodeId_++;
+    node7.name = "Node 7";
+    node7.isExpandable = false;
+    node7.parentId = node2.id;
+    node7.inputs.push_back(Port("Int", PortType::INT));
+    node7.inputs.push_back(Port("Int", PortType::INT));
+    node7.outputs.push_back(Port("Float", PortType::FLOAT));
+    // Port mapping: inputs are internal, output[0] represents parent output[0]
+    node7.parentInputPortMap = {-1, -1}; // inputs from Node 5, Node 6
+    node7.parentOutputPortMap = {0};     // output[0] = parent output[0]
 
-    // Update root3 with child IDs
-    root3.childNodeIds.push_back(child3_1.id);
-    root3.childNodeIds.push_back(child3_2.id);
+    // Update Node 2 with child IDs
+    node2.childNodeIds.push_back(node4.id);
+    node2.childNodeIds.push_back(node5.id);
+    node2.childNodeIds.push_back(node6.id);
+    node2.childNodeIds.push_back(node7.id);
 
     // Add all nodes to model
-    nodes_.push_back(root1);
-    nodes_.push_back(root2);
-    nodes_.push_back(root3);
-    nodes_.push_back(child1_1);
-    nodes_.push_back(child1_2);
-    nodes_.push_back(child1_3);
-    nodes_.push_back(child3_1);
-    nodes_.push_back(child3_2);
+    nodes_.push_back(node1);
+    nodes_.push_back(node2);
+    nodes_.push_back(node3);
+    nodes_.push_back(node4);
+    nodes_.push_back(node5);
+    nodes_.push_back(node6);
+    nodes_.push_back(node7);
 
     // Build index
     for (size_t i = 0; i < nodes_.size(); i++) {
         nodeIdToIndex_[nodes_[i].id] = i;
     }
 
-    // Create connections
-    connections_.push_back(Connection(root2.id, 0, root3.id, 0));
-    connections_.push_back(Connection(child1_1.id, 0, child1_2.id, 0));
-    connections_.push_back(Connection(child1_2.id, 0, child1_3.id, 0));
+    // External connections (when Node 2 collapsed)
+    connections_.push_back(Connection(node1.id, 0, node2.id, 0));  // Node 1 → Node 2
+    connections_.push_back(Connection(node2.id, 0, node3.id, 0));  // Node 2 → Node 3
 
-    printf("DataModel: Created test hierarchy with %zu nodes (%d roots, %d children)\n",
-           nodes_.size(), 3, 5);
+    // Internal connections (within Node 2's children)
+    connections_.push_back(Connection(node4.id, 0, node5.id, 0));  // Node 4 bool → Node 5
+    connections_.push_back(Connection(node4.id, 1, node6.id, 0));  // Node 4 float → Node 6
+    connections_.push_back(Connection(node5.id, 0, node7.id, 0));  // Node 5 → Node 7 input[0]
+    connections_.push_back(Connection(node6.id, 0, node7.id, 1));  // Node 6 → Node 7 input[1]
+
+    printf("DataModel: Created Pattern A (Pipeline) test hierarchy\n");
+    printf("  - 3 root nodes (Node 1, Node 2 [expandable], Node 3)\n");
+    printf("  - Node 2 contains 4 children (pipeline: 4→5,6→7)\n");
+    printf("  - Total: %zu nodes, %zu connections\n", nodes_.size(), connections_.size());
+}
+
+// Find which child provides the given parent output port
+const Node* DataModel::FindChildProvidingOutputPort(int parentId, int parentPortIdx) const {
+    const Node* parent = GetNode(parentId);
+    if (!parent) return nullptr;
+
+    for (int childId : parent->childNodeIds) {
+        const Node* child = GetNode(childId);
+        if (!child) continue;
+
+        // Check if this child's parentOutputPortMap contains the parent port index
+        for (size_t i = 0; i < child->parentOutputPortMap.size(); i++) {
+            if (child->parentOutputPortMap[i] == parentPortIdx) {
+                return child;  // This child provides parent output[parentPortIdx]
+            }
+        }
+    }
+
+    return nullptr;  // No child provides this port
+}
+
+// Find which child accepts the given parent input port
+const Node* DataModel::FindChildAcceptingInputPort(int parentId, int parentPortIdx) const {
+    const Node* parent = GetNode(parentId);
+    if (!parent) return nullptr;
+
+    for (int childId : parent->childNodeIds) {
+        const Node* child = GetNode(childId);
+        if (!child) continue;
+
+        // Check if this child's parentInputPortMap contains the parent port index
+        for (size_t i = 0; i < child->parentInputPortMap.size(); i++) {
+            if (child->parentInputPortMap[i] == parentPortIdx) {
+                return child;  // This child accepts parent input[parentPortIdx]
+            }
+        }
+    }
+
+    return nullptr;  // No child accepts this port
+}
+
+// Find which child port index corresponds to the parent port index
+int DataModel::FindChildPortIndex(const std::vector<int>& portMap, int parentPortIdx) const {
+    for (size_t i = 0; i < portMap.size(); i++) {
+        if (portMap[i] == parentPortIdx) {
+            return i;  // Child port[i] represents parent port[parentPortIdx]
+        }
+    }
+    return -1;  // Not found
 }
 
 void DataModel::Clear() {

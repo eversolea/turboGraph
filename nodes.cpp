@@ -187,17 +187,49 @@ namespace ImGui
 	}
 
 	// Builds connection cache from DataModel to avoid 2M map lookups per frame
+	// Includes connection substitution for expanded nodes (port mapping)
 	void GraphView::BuildConnectionCache() {
 		nodes_connections_.clear();
 		connection_lookup_.clear();
 
-		// Build cached connections from DataModel (same logic as old ProcessNodes loop)
+		// Build cached connections from DataModel with substitution
 		for (const auto& conn : dataModel->GetConnections()) {
-			// Look up cached NodeView objects for source and target
-			auto srcIt = nodeViewCache_.find(conn.sourceNodeId);
-			auto dstIt = nodeViewCache_.find(conn.targetNodeId);
+			int actualSrcNodeId = conn.sourceNodeId;
+			int actualSrcPort = conn.sourcePortIndex;
+			int actualDstNodeId = conn.targetNodeId;
+			int actualDstPort = conn.targetPortIndex;
 
-			// Skip if either node not in cache
+			// Substitute source if parent is expanded
+			if (layoutEngine->IsExpanded(conn.sourceNodeId)) {
+				const GraphData::Node* child = dataModel->FindChildProvidingOutputPort(
+					conn.sourceNodeId, conn.sourcePortIndex);
+
+				if (!child) continue;  // No child provides this port = hidden connection
+
+				actualSrcNodeId = child->id;
+				actualSrcPort = dataModel->FindChildPortIndex(child->parentOutputPortMap, conn.sourcePortIndex);
+
+				if (actualSrcPort < 0) continue;  // Port mapping failed
+			}
+
+			// Substitute target if parent is expanded
+			if (layoutEngine->IsExpanded(conn.targetNodeId)) {
+				const GraphData::Node* child = dataModel->FindChildAcceptingInputPort(
+					conn.targetNodeId, conn.targetPortIndex);
+
+				if (!child) continue;  // No child accepts this port = hidden connection
+
+				actualDstNodeId = child->id;
+				actualDstPort = dataModel->FindChildPortIndex(child->parentInputPortMap, conn.targetPortIndex);
+
+				if (actualDstPort < 0) continue;  // Port mapping failed
+			}
+
+			// Look up cached NodeView objects for actual (substituted) nodes
+			auto srcIt = nodeViewCache_.find(actualSrcNodeId);
+			auto dstIt = nodeViewCache_.find(actualDstNodeId);
+
+			// Skip if either node not in cache (not active)
 			if (srcIt == nodeViewCache_.end() || dstIt == nodeViewCache_.end())
 				continue;
 
@@ -205,16 +237,16 @@ namespace ImGui
 			NodeView* dstView = dstIt->second;
 
 			// Validate port indices
-			if (conn.sourcePortIndex >= srcView->outputs_.size() ||
-				conn.targetPortIndex >= dstView->inputs_.size())
+			if (actualSrcPort >= srcView->outputs_.size() ||
+				actualDstPort >= dstView->inputs_.size())
 				continue;
 
 			// Build connection pair with cached pointers
 			NodesConnectionPair connPair;
 			connPair.output_node = srcView;
-			connPair.output = srcView->outputs_[conn.sourcePortIndex];
+			connPair.output = srcView->outputs_[actualSrcPort];
 			connPair.input_node = dstView;
-			connPair.input = dstView->inputs_[conn.targetPortIndex];
+			connPair.input = dstView->inputs_[actualDstPort];
 			connPair.state = ImGuiNodesConnectionStateFlag_Default;
 
 			nodes_connections_.push_back(connPair);
@@ -238,6 +270,9 @@ namespace ImGui
 		int nodes_culled = 0;
 		int nodes_rendered = 0;
 
+		// Track expanded parent nodes to draw boundaries
+		std::vector<int> expandedParentIds;
+
 		// First pass: Render active nodes (root + expanded children)
 		std::vector<GraphData::Node> activeNodes = layoutEngine->GetActiveNodes(*dataModel);
 		for (GraphData::Node dataNode : activeNodes)
@@ -247,6 +282,14 @@ namespace ImGui
 
 			NodeView* viewNode = GetNodeView(dataNode, pos);
 
+			// Track if this node's parent is expanded (to draw boundary later)
+			if (dataNode.parentId != -1 && layoutEngine->IsExpanded(dataNode.parentId)) {
+				// Check if we've already added this parent
+				if (std::find(expandedParentIds.begin(), expandedParentIds.end(), dataNode.parentId) == expandedParentIds.end()) {
+					expandedParentIds.push_back(dataNode.parentId);
+				}
+			}
+
 			// culling world space nodes out if outside of tile space
 			if (use_culling && !culling_rect_.Overlaps(viewNode->area_node_)) {
 				nodes_culled++;
@@ -254,6 +297,45 @@ namespace ImGui
 			}
 			nodes_rendered++;
 			viewNode->DrawNode(draw_list, offset, scale_);
+		}
+
+		// Draw subgraph boundaries for expanded parents (found in first pass)
+		for (int parentId : expandedParentIds) {
+			const GraphData::Node* parent = dataModel->GetNode(parentId);
+			if (!parent) continue;
+
+			// Calculate bounding box of all children
+			ImVec2 min(FLT_MAX, FLT_MAX);
+			ImVec2 max(-FLT_MAX, -FLT_MAX);
+
+			for (int childId : parent->childNodeIds) {
+				ImRect childBounds = layoutEngine->GetNodeBounds(childId);
+				if (childBounds.GetWidth() > 0) {  // Valid bounds
+					min.x = ImMin(min.x, childBounds.Min.x);
+					min.y = ImMin(min.y, childBounds.Min.y);
+					max.x = ImMax(max.x, childBounds.Max.x);
+					max.y = ImMax(max.y, childBounds.Max.y);
+				}
+			}
+
+			// Add padding around subgraph
+			float padding = 20.0f;
+			min.x -= padding;
+			min.y -= padding;
+			max.x += padding;
+			max.y += padding;
+
+			// Transform to screen space
+			ImVec2 screenMin = (min * scale_) + offset;
+			ImVec2 screenMax = (max * scale_) + offset;
+
+			// Draw dark blue boundary with some transparency
+			draw_list->AddRect(screenMin, screenMax,
+				ImColor(0.2f, 0.3f, 0.8f, 0.6f), 0.0f, 0, 3.0f * scale_);
+
+			// Draw filled rect with low alpha for visual grouping
+			draw_list->AddRectFilled(screenMin, screenMax,
+				ImColor(0.2f, 0.3f, 0.8f, 0.1f));
 		}
 
         // Second pass: Render connections (now that all NodeViews exist)
@@ -457,6 +539,47 @@ NodeView* GraphView::GetNodeAt(ImVec2 worldPos)
 		}
 	}
 	return nullptr;
+}
+
+int GraphView::GetExpandedSubgraphAt(ImVec2 worldPos)
+{
+	// Check if worldPos is inside any expanded subgraph boundary
+	for (size_t i = 0; i < dataModel->GetNodeCount(); i++) {
+		const GraphData::Node* node = dataModel->GetNode(i);
+		if (!node) continue;
+
+		// Check if this node is expanded
+		if (layoutEngine->IsExpanded(node->id) && node->isExpandable) {
+			// Calculate bounding box of all children (same logic as rendering)
+			ImVec2 min(FLT_MAX, FLT_MAX);
+			ImVec2 max(-FLT_MAX, -FLT_MAX);
+
+			for (int childId : node->childNodeIds) {
+				ImRect childBounds = layoutEngine->GetNodeBounds(childId);
+				if (childBounds.GetWidth() > 0) {
+					min.x = ImMin(min.x, childBounds.Min.x);
+					min.y = ImMin(min.y, childBounds.Min.y);
+					max.x = ImMax(max.x, childBounds.Max.x);
+					max.y = ImMax(max.y, childBounds.Max.y);
+				}
+			}
+
+			// Add padding (same as rendering)
+			float padding = 20.0f;
+			min.x -= padding;
+			min.y -= padding;
+			max.x += padding;
+			max.y += padding;
+
+			// Check if worldPos is inside boundary
+			ImRect boundary(min, max);
+			if (boundary.Contains(worldPos)) {
+				return node->id;  // Return parent ID
+			}
+		}
+	}
+
+	return -1;  // Not clicked on any subgraph boundary
 }
 
 void GraphView::SelectNode(NodeView* node, bool addToSelection)

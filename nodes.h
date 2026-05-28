@@ -510,6 +510,7 @@ namespace ImGui
 
 		// Interaction helpers (called from main.cpp)
 		NodeView* GetNodeAt(ImVec2 worldPos);
+		int GetExpandedSubgraphAt(ImVec2 worldPos);  // Returns parent ID if clicked on subgraph boundary, -1 otherwise
 		void SelectNode(NodeView* node, bool addToSelection = false);
 		void ClearSelection();
 		void DragSelectedNodes(ImVec2 worldDelta);

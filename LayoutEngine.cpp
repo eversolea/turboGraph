@@ -69,13 +69,14 @@ std::vector<GraphData::Node> LayoutEngine::GetActiveNodes(const GraphData::DataM
         const GraphData::Node* node = model.GetNode(nodeId);
         if (!node) return;
 
-        activeNodes.push_back(*node);
-
-        // If expanded, recursively add children
+        // If expanded, REPLACE parent with children (don't add parent)
         if (IsExpanded(nodeId) && node->isExpandable) {
             for (int childId : node->childNodeIds) {
                 addNodeAndChildren(childId);
             }
+        } else {
+            // Not expanded (or not expandable): add this node
+            activeNodes.push_back(*node);
         }
     };
 
