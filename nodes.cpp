@@ -230,8 +230,9 @@ namespace ImGui
 		int nodes_culled = 0;
 		int nodes_rendered = 0;
 
-		// First pass: Render all nodes (this creates NodeViews in cache if needed)
-		for (GraphData::Node dataNode : dataModel->GetNodes())
+		// First pass: Render active nodes (root + expanded children)
+		std::vector<GraphData::Node> activeNodes = dataModel->GetActiveNodes();
+		for (GraphData::Node dataNode : activeNodes)
 		{
 			// Get position + size from LayoutEngine
 			ImVec2 pos = layoutEngine->GetNodePosition(dataNode.id);

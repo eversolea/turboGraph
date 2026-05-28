@@ -198,7 +198,8 @@ int main(int, char**)
 
             // Step 1: Create data model (simulated backend)
             dataModel = new GraphData::DataModel();
-            dataModel->CreateNodesGrid(49,7);  // 1000 nodes, 33 per row
+            //dataModel->CreateNodesGrid(49,7);  // 1000 nodes, 33 per row
+            dataModel->CreateTestHierarchy();  // Test hierarchy: 3 roots + 5 children
 
             // Step 2: Create layout engine and compute positions
             layoutEngine = new LayoutEngine();

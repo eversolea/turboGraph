@@ -13,10 +13,11 @@ void LayoutEngine::ComputeLayout(const GraphData::DataModel& model) {
     nodePositions_.clear();
     nodeSizes_.clear();
 
-    const auto& nodes = model.GetNodes();
+    // Only layout ACTIVE nodes (root + expanded children)
+    std::vector<GraphData::Node> activeNodes = model.GetActiveNodes();
 
     // Grid layout (same logic as original CreateNodesGrid)
-    for (size_t i = 0; i < nodes.size(); i++) {
+    for (size_t i = 0; i < activeNodes.size(); i++) {
         int col = i % nodesPerRow_;
         int row = i / nodesPerRow_;
 
@@ -24,15 +25,15 @@ void LayoutEngine::ComputeLayout(const GraphData::DataModel& model) {
         pos.x = col * (nodeWidth_ + horizontalSpacing_);
         pos.y = row * (nodeHeight_ + verticalSpacing_);
 
-        nodePositions_[nodes[i].id] = pos;
-        nodeSizes_[nodes[i].id] = ImVec2(nodeWidth_, nodeHeight_);
+        nodePositions_[activeNodes[i].id] = pos;
+        nodeSizes_[activeNodes[i].id] = ImVec2(nodeWidth_, nodeHeight_);
     }
 
     auto end = std::chrono::high_resolution_clock::now();
     auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end - start);
 
-    printf("LayoutEngine: Computed layout for %zu nodes in %lld ms\n",
-           nodes.size(), duration.count());
+    printf("LayoutEngine: Computed layout for %zu active nodes in %lld ms\n",
+           activeNodes.size(), duration.count());
 }
 
 void LayoutEngine::OnExpandNode(int nodeId, const GraphData::DataModel& model) {
