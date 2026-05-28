@@ -17,14 +17,17 @@ void LayoutEngine::ComputeLayout(const GraphData::DataModel& model) {
     // Only layout ACTIVE nodes (root + expanded children)
     std::vector<GraphData::Node> activeNodes = GetActiveNodes(model);
 
+    // Add padding around the entire layout
+    float layoutPadding = 100.0f;
+
     // Grid layout (same logic as original CreateNodesGrid)
     for (size_t i = 0; i < activeNodes.size(); i++) {
         int col = i % nodesPerRow_;
         int row = i / nodesPerRow_;
 
         ImVec2 pos;
-        pos.x = col * (nodeWidth_ + horizontalSpacing_);
-        pos.y = row * (nodeHeight_ + verticalSpacing_);
+        pos.x = layoutPadding + col * (nodeWidth_ + horizontalSpacing_);
+        pos.y = layoutPadding + row * (nodeHeight_ + verticalSpacing_);
 
         nodePositions_[activeNodes[i].id] = pos;
         nodeSizes_[activeNodes[i].id] = ImVec2(nodeWidth_, nodeHeight_);
@@ -35,6 +38,7 @@ void LayoutEngine::ComputeLayout(const GraphData::DataModel& model) {
 
     printf("LayoutEngine: Computed layout for %zu active nodes in %lld ms\n",
            activeNodes.size(), duration.count());
+
 }
 
 void LayoutEngine::ToggleExpand(int nodeId) {
@@ -148,6 +152,21 @@ ImRect LayoutEngine::GetWorldBounds() const {
         max.x = std::max(max.x, pos.x + size.x);
         max.y = std::max(max.y, pos.y + size.y);
     }
+
+    printf("LayoutEngine::GetWorldBounds: Before padding - min=(%.0f, %.0f), max=(%.0f, %.0f)\n",
+           min.x, min.y, max.x, max.y);
+
+    // Add padding to the right and bottom edges
+    float layoutPadding = 100.0f;
+    max.x += layoutPadding;
+    max.y += layoutPadding;
+
+    printf("LayoutEngine::GetWorldBounds: After padding - max=(%.0f, %.0f)\n", max.x, max.y);
+
+    // Min already includes padding (nodes start at layoutPadding, layoutPadding)
+    // But ensure we include origin for proper bounds
+    min.x = 0.0f;
+    min.y = 0.0f;
 
     return ImRect(min, max);
 }

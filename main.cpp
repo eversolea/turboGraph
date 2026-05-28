@@ -182,6 +182,7 @@ int main(int, char**)
         // Camera state (declared here so visible tiles can be calculated)
         static ImVec2 cameraOffset = ImVec2(0.0f, 0.0f);
         static float cameraZoom = 0.5f;  // Start zoomed out (will auto-fit on first scroll)
+        static float minZoom = 0.1f;  // Minimum zoom (fit entire world)
 
         // Track Node Editor window size from previous frame for tile visibility
         static ImVec2 nodeEditorSize = ImVec2((float)window_width, (float)window_height);
@@ -218,9 +219,19 @@ int main(int, char**)
             width = (int)worldBounds.GetWidth();
             height = (int)worldBounds.GetHeight();
 
+            // Set initial camera zoom to fit all nodes (padding already in world bounds)
+            // Use window size since GetContentRegionAvail() isn't reliable during setup
+            // Add 10% buffer so the padding is visible as breathing room, not just at edge of viewport
+            printf("Window size: %dx%d, World size: %dx%d\n", window_width, window_height, width, height);
+            float minZoomX = ((float)window_width * 0.9f) / (float)width;
+            float minZoomY = ((float)window_height * 0.9f) / (float)height;
+            minZoom = ImMin(minZoomX, minZoomY);
+            cameraZoom = minZoom;
+
             printf("World size from LayoutEngine: %dx%d\n", width, height);
             printf("LayoutEngine bounds: Min(%.1f, %.1f) Max(%.1f, %.1f)\n",
                    worldBounds.Min.x, worldBounds.Min.y, worldBounds.Max.x, worldBounds.Max.y);
+            printf("Initial camera zoom: %.2f\n", cameraZoom);
 
             // OLD: Debug code that calculated bounds from nodeViewCache (which is empty at init)
             //ImVec2 boundsMin, boundsMax;
@@ -393,11 +404,6 @@ int main(int, char**)
             float oldZoom = cameraZoom;
             cameraZoom *= (1.0f + zoomDelta);
 
-            // Calculate minimum zoom to fit entire world in viewport
-            float minZoomX = regionAvail.x / (float)width;
-            float minZoomY = regionAvail.y / (float)height;
-            float minZoom = ImMin(minZoomX, minZoomY);  // Fit both dimensions
-
             // Clamp zoom: minZoom = entire world visible, 10.0 = zoomed in 10x
             cameraZoom = ImMax(minZoom, ImMin(cameraZoom, 10.0f));
 
@@ -429,12 +435,17 @@ int main(int, char**)
 
         // Clamp so we never show beyond [0,0] to [width, height]
         // Min offset: when right/bottom edge of viewport reaches world right/bottom
-        // Max offset: 0 (world starts at top-left of viewport)
         float minOffsetX = ImMax(0.0f, (float)width - visibleWorldWidth);
         float minOffsetY = ImMax(0.0f, (float)height - visibleWorldHeight);
 
+        printf("DEBUG camera clamp: minOffset=(%.0f, %.0f), cameraOffset before=(%.0f, %.0f)\n",
+               minOffsetX, minOffsetY, cameraOffset.x, cameraOffset.y);
+
         cameraOffset.x = ImClamp(cameraOffset.x, 0.0f, minOffsetX);
         cameraOffset.y = ImClamp(cameraOffset.y, 0.0f, minOffsetY);
+
+        printf("DEBUG camera clamp: cameraOffset after=(%.0f, %.0f)\n",
+               cameraOffset.x, cameraOffset.y);
 
         // NOTE: We don't mark tiles dirty when camera changes!
         // Tiles are pre-rendered and cached. Camera movement just changes which tiles we display.
@@ -479,7 +490,18 @@ int main(int, char**)
                     // 3. Recompute layout
                     layoutEngine->ComputeLayout(*dataModel);
 
-                    // 4. Find which regions changed
+                    // 4. Update world bounds and minZoom
+                    ImRect worldBounds = layoutEngine->GetWorldBounds();
+                    width = (int)worldBounds.GetWidth();
+                    height = (int)worldBounds.GetHeight();
+                    // Use nodeEditorSize (previous frame) instead of GetContentRegionAvail()
+                    // which isn't valid yet during click handler
+                    // Add 10% buffer so padding is visible
+                    float minZoomX = (nodeEditorSize.x * 0.9f) / (float)width;
+                    float minZoomY = (nodeEditorSize.y * 0.9f) / (float)height;
+                    minZoom = ImMin(minZoomX, minZoomY);
+
+                    // 5. Find which regions changed
                     std::vector<ImRect> changedRegions = layoutEngine->GetChangedRegions(oldPositions);
 
                     // 5. Mark only affected tiles dirty
@@ -516,7 +538,18 @@ int main(int, char**)
                         // 3. Recompute layout with new hierarchy state
                         layoutEngine->ComputeLayout(*dataModel);
 
-                        // 4. Find which regions changed
+                        // 4. Update world bounds and minZoom
+                        ImRect worldBounds = layoutEngine->GetWorldBounds();
+                        width = (int)worldBounds.GetWidth();
+                        height = (int)worldBounds.GetHeight();
+                        // Use nodeEditorSize (previous frame) instead of GetContentRegionAvail()
+                        // which isn't valid yet during click handler
+                        // Add 10% buffer so padding is visible
+                        float minZoomX = (nodeEditorSize.x * 0.9f) / (float)width;
+                        float minZoomY = (nodeEditorSize.y * 0.9f) / (float)height;
+                        minZoom = ImMin(minZoomX, minZoomY);
+
+                        // 5. Find which regions changed
                         std::vector<ImRect> changedRegions = layoutEngine->GetChangedRegions(oldPositions);
 
                         // 5. Mark only affected tiles dirty
