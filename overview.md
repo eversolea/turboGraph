@@ -463,7 +463,7 @@ FOR each node:
 ### 4. LRU Cache Eviction (TileCache.cpp:164-193)
 
 **Problem:** 66 tiles visible when zoomed out = 17.7 GB RAM  
-**Solution:** Keep only 25 most recently used tiles, evict rest
+**Solution:** Keep only ____ most recently used tiles, evict rest (set to 66 right now, but can decrease to like 25)
 
 ```pseudocode
 ALGORITHM:

@@ -277,6 +277,7 @@ namespace ImGui
 	struct NodeView
 	{
     public:
+		int nodeId = -1;  // ID from DataModel (for mapping back to data)
 		ImRect area_node_;
 		ImRect area_name_;
 		float title_height_;
@@ -286,6 +287,10 @@ namespace ImGui
 		const char* name_;
 		ImVector<NodesInput*> inputs_;
 		ImVector<NodesOutput*> outputs_;
+
+		// Hierarchy support (for expand/collapse indicator)
+		bool isExpandable = false;
+		bool isExpanded = false;
 
 		inline void TranslateNode(ImVec2 delta, bool selected_only = false)
 		{
@@ -362,6 +367,16 @@ namespace ImGui
 
 			ImGui::SetCursorScreenPos((area_name_.Min * scale) + offset);
 			ImGui::Text(name_);
+
+			// Draw expand/collapse indicator for expandable nodes
+			if (isExpandable) {
+				const char* icon = isExpanded ? "-" : "+";
+
+				// Position icon in top-right corner of title bar
+				ImVec2 iconPos = node_rect.GetTR() - ImVec2(20.0f * scale, 5.0f * scale);
+				ImGui::SetCursorScreenPos(iconPos);
+				ImGui::Text(icon);
+			}
 
 			if (state_ & (NodeStateFlag_Marked | NodeStateFlag_Selected))
 				draw_list->AddRectFilled(node_rect.Min, node_rect.Max, ImColor(1.0f, 1.0f, 1.0f, 0.25f), rounding, rounding_corners_flags);
@@ -529,7 +544,6 @@ namespace ImGui
 
 		// Helper to map DataModel PortType to ImGui ConnectorType
 		ImGuiNodesConnectorType MapPortTypeToConnectorType(GraphData::PortType portType);
-
 
 		GraphView()
 		{

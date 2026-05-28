@@ -1,6 +1,5 @@
 #include "DataModel.h"
 #include <cstdio>
-#include <functional>
 
 namespace GraphData {
 
@@ -107,79 +106,6 @@ bool DataModel::IsValidConnection(const Connection& conn) const {
     return true;
 }
 
-void DataModel::ToggleExpand(int nodeId) {
-    Node* node = GetNodeMutable(nodeId);
-    if (node && node->isExpandable) {
-        node->isExpanded = !node->isExpanded;
-        printf("DataModel: Node %d toggled to %s\n", nodeId,
-               node->isExpanded ? "expanded" : "collapsed");
-    }
-}
-
-void DataModel::ExpandNode(int nodeId) {
-    Node* node = GetNodeMutable(nodeId);
-    if (node && node->isExpandable) {
-        node->isExpanded = true;
-        printf("DataModel: Node %d expanded\n", nodeId);
-    }
-}
-
-void DataModel::CollapseNode(int nodeId) {
-    Node* node = GetNodeMutable(nodeId);
-    if (node && node->isExpandable) {
-        node->isExpanded = false;
-        printf("DataModel: Node %d collapsed\n", nodeId);
-    }
-}
-
-std::vector<Node> DataModel::GetActiveNodes() const {
-    std::vector<Node> activeNodes;
-
-    // Helper lambda for recursive traversal
-    std::function<void(int)> addNodeAndChildren = [&](int nodeId) {
-        const Node* node = GetNode(nodeId);
-        if (!node) return;
-
-        activeNodes.push_back(*node);
-
-        // If expanded, recursively add children
-        if (node->isExpanded && node->isExpandable) {
-            for (int childId : node->childNodeIds) {
-                addNodeAndChildren(childId);
-            }
-        }
-    };
-
-    // Start with all root nodes (parentId == -1)
-    for (const Node& node : nodes_) {
-        if (node.parentId == -1) {
-            addNodeAndChildren(node.id);
-        }
-    }
-
-    return activeNodes;
-}
-
-bool DataModel::IsNodeActive(int nodeId) const {
-    const Node* node = GetNode(nodeId);
-    if (!node) return false;
-
-    // Root nodes are always active
-    if (node->parentId == -1) return true;
-
-    // Check if all ancestors are expanded
-    int currentId = node->parentId;
-    while (currentId != -1) {
-        const Node* parent = GetNode(currentId);
-        if (!parent) return false;
-
-        if (!parent->isExpanded) return false;  // Parent collapsed, we're hidden
-
-        currentId = parent->parentId;
-    }
-
-    return true;  // All ancestors expanded
-}
 
 void DataModel::CreateTestHierarchy() {
     Clear();
@@ -189,7 +115,6 @@ void DataModel::CreateTestHierarchy() {
     root1.id = nextNodeId_++;
     root1.name = "Root Node 1";
     root1.isExpandable = true;
-    root1.isExpanded = false;
     root1.parentId = -1;
     root1.inputs.push_back(Port("Float", PortType::FLOAT));
     root1.outputs.push_back(Port("Float", PortType::FLOAT));
@@ -208,7 +133,6 @@ void DataModel::CreateTestHierarchy() {
     root3.id = nextNodeId_++;
     root3.name = "Root Node 3";
     root3.isExpandable = true;
-    root3.isExpanded = false;
     root3.parentId = -1;
     root3.inputs.push_back(Port("Float", PortType::FLOAT));
     root3.outputs.push_back(Port("Float", PortType::FLOAT));

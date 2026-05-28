@@ -137,6 +137,9 @@ namespace ImGui
 	NodeView* GraphView::GetNodeView(const GraphData::Node& dataNode, ImVec2 position) {
 		auto it = ImGui::GraphView::nodeViewCache_.find(dataNode.id);
 		if (it != nodeViewCache_.end()) {
+			// Update hierarchy state even for cached nodes (expand state may have changed)
+			it->second->isExpandable = dataNode.isExpandable;
+			it->second->isExpanded = layoutEngine->IsExpanded(dataNode.id);
 			return it->second;  // Return cached object
 		}
 
@@ -163,6 +166,11 @@ namespace ImGui
 
 		NodeView* viewNode = CreateNodeFromDesc(&desc, position);
 		viewNode->name_ = dataNode.name.c_str();
+		viewNode->nodeId = dataNode.id;
+
+		// Copy hierarchy state for expand/collapse indicator
+		viewNode->isExpandable = dataNode.isExpandable;
+		viewNode->isExpanded = layoutEngine->IsExpanded(dataNode.id);
 
 		nodeViewCache_[dataNode.id] = viewNode;
 		return viewNode;
@@ -231,7 +239,7 @@ namespace ImGui
 		int nodes_rendered = 0;
 
 		// First pass: Render active nodes (root + expanded children)
-		std::vector<GraphData::Node> activeNodes = dataModel->GetActiveNodes();
+		std::vector<GraphData::Node> activeNodes = layoutEngine->GetActiveNodes(*dataModel);
 		for (GraphData::Node dataNode : activeNodes)
 		{
 			// Get position + size from LayoutEngine

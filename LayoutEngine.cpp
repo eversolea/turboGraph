@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <chrono>
 #include <algorithm>
+#include <functional>
 
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include <imgui.h>
@@ -14,7 +15,7 @@ void LayoutEngine::ComputeLayout(const GraphData::DataModel& model) {
     nodeSizes_.clear();
 
     // Only layout ACTIVE nodes (root + expanded children)
-    std::vector<GraphData::Node> activeNodes = model.GetActiveNodes();
+    std::vector<GraphData::Node> activeNodes = GetActiveNodes(model);
 
     // Grid layout (same logic as original CreateNodesGrid)
     for (size_t i = 0; i < activeNodes.size(); i++) {
@@ -36,17 +37,78 @@ void LayoutEngine::ComputeLayout(const GraphData::DataModel& model) {
            activeNodes.size(), duration.count());
 }
 
-void LayoutEngine::OnExpandNode(int nodeId, const GraphData::DataModel& model) {
-    // TODO: Future - recompute layout for affected region only
-    // For now, recompute entire layout (simple but works)
-    printf("LayoutEngine: Recomputing layout after expand node %d\n", nodeId);
-    ComputeLayout(model);
+void LayoutEngine::ToggleExpand(int nodeId) {
+    if (expandedNodes_.count(nodeId)) {
+        expandedNodes_.erase(nodeId);
+        printf("LayoutEngine: Node %d collapsed\n", nodeId);
+    } else {
+        expandedNodes_.insert(nodeId);
+        printf("LayoutEngine: Node %d expanded\n", nodeId);
+    }
 }
 
-void LayoutEngine::OnCollapseNode(int nodeId, const GraphData::DataModel& model) {
-    // TODO: Future - recompute layout for affected region only
-    printf("LayoutEngine: Recomputing layout after collapse node %d\n", nodeId);
-    ComputeLayout(model);
+void LayoutEngine::ExpandNode(int nodeId) {
+    expandedNodes_.insert(nodeId);
+    printf("LayoutEngine: Node %d expanded\n", nodeId);
+}
+
+void LayoutEngine::CollapseNode(int nodeId) {
+    expandedNodes_.erase(nodeId);
+    printf("LayoutEngine: Node %d collapsed\n", nodeId);
+}
+
+bool LayoutEngine::IsExpanded(int nodeId) const {
+    return expandedNodes_.count(nodeId) > 0;
+}
+
+std::vector<GraphData::Node> LayoutEngine::GetActiveNodes(const GraphData::DataModel& model) const {
+    std::vector<GraphData::Node> activeNodes;
+
+    // Helper lambda for recursive traversal
+    std::function<void(int)> addNodeAndChildren = [&](int nodeId) {
+        const GraphData::Node* node = model.GetNode(nodeId);
+        if (!node) return;
+
+        activeNodes.push_back(*node);
+
+        // If expanded, recursively add children
+        if (IsExpanded(nodeId) && node->isExpandable) {
+            for (int childId : node->childNodeIds) {
+                addNodeAndChildren(childId);
+            }
+        }
+    };
+
+    // Start with all root nodes (parentId == -1)
+    for (size_t i = 0; i < model.GetNodeCount(); i++) {
+        const GraphData::Node* node = model.GetNode(i);
+        if (node && node->parentId == -1) {
+            addNodeAndChildren(node->id);
+        }
+    }
+
+    return activeNodes;
+}
+
+bool LayoutEngine::IsNodeActive(int nodeId, const GraphData::DataModel& model) const {
+    const GraphData::Node* node = model.GetNode(nodeId);
+    if (!node) return false;
+
+    // Root nodes are always active
+    if (node->parentId == -1) return true;
+
+    // Check if all ancestors are expanded
+    int currentId = node->parentId;
+    while (currentId != -1) {
+        const GraphData::Node* parent = model.GetNode(currentId);
+        if (!parent) return false;
+
+        if (!IsExpanded(currentId)) return false;  // Parent collapsed, we're hidden
+
+        currentId = parent->parentId;
+    }
+
+    return true;  // All ancestors expanded
 }
 
 ImVec2 LayoutEngine::GetNodePosition(int nodeId) const {
@@ -92,6 +154,48 @@ ImRect LayoutEngine::GetWorldBounds() const {
 void LayoutEngine::Clear() {
     nodePositions_.clear();
     nodeSizes_.clear();
+}
+
+ImRect LayoutEngine::GetNodeBounds(int nodeId) const {
+    if (!HasNodePosition(nodeId)) {
+        return ImRect(ImVec2(0, 0), ImVec2(0, 0));
+    }
+    ImVec2 pos = nodePositions_.at(nodeId);
+    ImVec2 size = nodeSizes_.at(nodeId);
+    return ImRect(pos, pos + size);
+}
+
+std::vector<ImRect> LayoutEngine::GetChangedRegions(const std::map<int, ImVec2>& oldPositions) const {
+    std::vector<ImRect> regions;
+
+    // Nodes that moved or appeared
+    for (const auto& [id, newPos] : nodePositions_) {
+        if (oldPositions.count(id)) {
+            // Node existed before
+            if (oldPositions.at(id) != newPos) {
+                // Node moved - mark both old and new positions dirty
+                ImVec2 size = nodeSizes_.at(id);
+                regions.push_back(ImRect(oldPositions.at(id), oldPositions.at(id) + size));
+                regions.push_back(ImRect(newPos, newPos + size));
+            }
+            // else: node didn't move, no change
+        } else {
+            // New node appeared (was collapsed, now expanded)
+            ImVec2 size = nodeSizes_.at(id);
+            regions.push_back(ImRect(newPos, newPos + size));
+        }
+    }
+
+    // Nodes that disappeared (were expanded, now collapsed)
+    for (const auto& [id, oldPos] : oldPositions) {
+        if (!nodePositions_.count(id)) {
+            // Node no longer in layout - use default size
+            ImVec2 size(nodeWidth_, nodeHeight_);
+            regions.push_back(ImRect(oldPos, oldPos + size));
+        }
+    }
+
+    return regions;
 }
 
 void LayoutEngine::SetGridParameters(float nodeW, float nodeH, float hSpacing, float vSpacing, int perRow) {

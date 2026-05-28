@@ -38,11 +38,10 @@ struct Node {
     std::vector<Port> inputs;
     std::vector<Port> outputs;
 
-    // Hierarchy support (expand/collapse subgraphs)
-    bool isExpandable = false;      // True if node has children
-    bool isExpanded = false;        // True if currently showing children
-    int parentId = -1;              // -1 means root level node
-    std::vector<int> childNodeIds;  // IDs of child nodes
+    // Hierarchy support (structure only - expand state is in LayoutEngine)
+    bool isExpandable = false;      // True if node has children (data)
+    int parentId = -1;              // -1 means root level node (data)
+    std::vector<int> childNodeIds;  // IDs of child nodes (data)
 
     Node() : id(-1) {}
     Node(int nodeId, const std::string& nodeName)
@@ -87,13 +86,6 @@ public:
     // Connection management
     void AddConnection(const Connection& conn);
     bool IsValidConnection(const Connection& conn) const;
-
-    // Hierarchy management
-    void ToggleExpand(int nodeId);
-    void ExpandNode(int nodeId);
-    void CollapseNode(int nodeId);
-    std::vector<Node> GetActiveNodes() const;  // Returns root + expanded children
-    bool IsNodeActive(int nodeId) const;       // Check if node should be rendered
 
     // Test data generation
     void CreateTestHierarchy();
