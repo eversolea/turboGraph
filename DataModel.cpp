@@ -280,6 +280,343 @@ int DataModel::FindChildPortIndex(const std::vector<int>& portMap, int parentPor
     return -1;  // Not found
 }
 
+void DataModel::CreateLargeTestHierarchy() {
+    Clear();
+
+    // AI Model Profiler-style graph with neural network operations
+
+    // Regular Node 0
+    Node node0;
+    node0.id = nextNodeId_++;
+    node0.name = "Input [224x224x3]";
+    node0.isExpandable = false;
+    node0.parentId = -1;
+    node0.outputs.push_back(Port("float32", PortType::FLOAT));
+
+    // Expandable Node 1 (Convolution Block - 4 children with multiple ports)
+    Node node1;
+    node1.id = nextNodeId_++;
+    node1.name = "Conv2D Block";
+    node1.isExpandable = true;
+    node1.parentId = -1;
+    node1.inputs.push_back(Port("float32", PortType::FLOAT));
+    node1.outputs.push_back(Port("float32", PortType::FLOAT));
+
+    // Children of Node 1 (Complex convolution internals)
+    Node node1_child0;
+    node1_child0.id = nextNodeId_++;
+    node1_child0.name = "Conv2D [3x3]";
+    node1_child0.isExpandable = false;
+    node1_child0.parentId = node1.id;
+    node1_child0.inputs.push_back(Port("input float32", PortType::FLOAT));
+    node1_child0.inputs.push_back(Port("weights float32", PortType::FLOAT));
+    node1_child0.inputs.push_back(Port("bias float32", PortType::FLOAT));
+    node1_child0.outputs.push_back(Port("float32", PortType::FLOAT));
+    node1_child0.outputs.push_back(Port("stats float64", PortType::FLOAT));
+    node1_child0.parentInputPortMap = {0, -1, -1};  // First input maps to parent
+    node1_child0.parentOutputPortMap = {-1, -1}; // Both internal
+
+    Node node1_child1;
+    node1_child1.id = nextNodeId_++;
+    node1_child1.name = "BatchNorm";
+    node1_child1.isExpandable = false;
+    node1_child1.parentId = node1.id;
+    node1_child1.inputs.push_back(Port("float32", PortType::FLOAT));
+    node1_child1.inputs.push_back(Port("stats float64", PortType::FLOAT));
+    node1_child1.outputs.push_back(Port("float32", PortType::FLOAT));
+    node1_child1.outputs.push_back(Port("mean float64", PortType::FLOAT));
+    node1_child1.outputs.push_back(Port("var float64", PortType::FLOAT));
+    node1_child1.parentInputPortMap = {-1, -1}; // Internal
+    node1_child1.parentOutputPortMap = {-1, -1, -1}; // Internal
+
+    Node node1_child2;
+    node1_child2.id = nextNodeId_++;
+    node1_child2.name = "ReLU";
+    node1_child2.isExpandable = false;
+    node1_child2.parentId = node1.id;
+    node1_child2.inputs.push_back(Port("float32", PortType::FLOAT));
+    node1_child2.outputs.push_back(Port("float32", PortType::FLOAT));
+    node1_child2.parentInputPortMap = {-1}; // Internal
+    node1_child2.parentOutputPortMap = {-1}; // Internal
+
+    Node node1_child3;
+    node1_child3.id = nextNodeId_++;
+    node1_child3.name = "Dropout [0.2]";
+    node1_child3.isExpandable = false;
+    node1_child3.parentId = node1.id;
+    node1_child3.inputs.push_back(Port("float32", PortType::FLOAT));
+    node1_child3.outputs.push_back(Port("float32", PortType::FLOAT));
+    node1_child3.parentInputPortMap = {-1}; // Internal
+    node1_child3.parentOutputPortMap = {0}; // Maps to parent output
+
+    node1.childNodeIds.push_back(node1_child0.id);
+    node1.childNodeIds.push_back(node1_child1.id);
+    node1.childNodeIds.push_back(node1_child2.id);
+    node1.childNodeIds.push_back(node1_child3.id);
+
+    // Regular Node 2
+    Node node2;
+    node2.id = nextNodeId_++;
+    node2.name = "MaxPool2D [2x2]";
+    node2.isExpandable = false;
+    node2.parentId = -1;
+    node2.inputs.push_back(Port("float32", PortType::FLOAT));
+    node2.outputs.push_back(Port("float32", PortType::FLOAT));
+
+    // Regular Node 3
+    Node node3;
+    node3.id = nextNodeId_++;
+    node3.name = "Conv2D [5x5]";
+    node3.isExpandable = false;
+    node3.parentId = -1;
+    node3.inputs.push_back(Port("float32", PortType::FLOAT));
+    node3.outputs.push_back(Port("float32", PortType::FLOAT));
+
+    // Expandable Node 4 (ResNet-style Add block)
+    Node node4;
+    node4.id = nextNodeId_++;
+    node4.name = "Residual Add";
+    node4.isExpandable = true;
+    node4.parentId = -1;
+    node4.inputs.push_back(Port("branch_a float32", PortType::FLOAT));
+    node4.inputs.push_back(Port("branch_b float32", PortType::FLOAT));
+    node4.outputs.push_back(Port("float32", PortType::FLOAT));
+
+    // Children of Node 4 (Simple add operation internals)
+    Node node4_child0;
+    node4_child0.id = nextNodeId_++;
+    node4_child0.name = "Add";
+    node4_child0.isExpandable = false;
+    node4_child0.parentId = node4.id;
+    node4_child0.inputs.push_back(Port("a float32", PortType::FLOAT));
+    node4_child0.inputs.push_back(Port("b float32", PortType::FLOAT));
+    node4_child0.outputs.push_back(Port("float32", PortType::FLOAT));
+    node4_child0.parentInputPortMap = {0, 1}; // Maps to both parent inputs
+    node4_child0.parentOutputPortMap = {-1}; // Internal
+
+    Node node4_child1;
+    node4_child1.id = nextNodeId_++;
+    node4_child1.name = "Scale [0.5]";
+    node4_child1.isExpandable = false;
+    node4_child1.parentId = node4.id;
+    node4_child1.inputs.push_back(Port("float32", PortType::FLOAT));
+    node4_child1.outputs.push_back(Port("float32", PortType::FLOAT));
+    node4_child1.parentInputPortMap = {-1}; // Internal
+    node4_child1.parentOutputPortMap = {0}; // Maps to parent output
+
+    node4.childNodeIds.push_back(node4_child0.id);
+    node4.childNodeIds.push_back(node4_child1.id);
+
+    // Regular Node 5
+    Node node5;
+    node5.id = nextNodeId_++;
+    node5.name = "Flatten";
+    node5.isExpandable = false;
+    node5.parentId = -1;
+    node5.inputs.push_back(Port("float32", PortType::FLOAT));
+    node5.outputs.push_back(Port("float32", PortType::FLOAT));
+
+    // Regular Node 6
+    Node node6;
+    node6.id = nextNodeId_++;
+    node6.name = "Dense [512]";
+    node6.isExpandable = false;
+    node6.parentId = -1;
+    node6.inputs.push_back(Port("float32", PortType::FLOAT));
+    node6.outputs.push_back(Port("float32", PortType::FLOAT));
+
+    // Regular Node 7
+    Node node7;
+    node7.id = nextNodeId_++;
+    node7.name = "Dense [256]";
+    node7.isExpandable = false;
+    node7.parentId = -1;
+    node7.inputs.push_back(Port("float32", PortType::FLOAT));
+    node7.outputs.push_back(Port("float32", PortType::FLOAT));
+
+    // Expandable Node 8 (Attention mechanism - complex multi-input/output)
+    Node node8;
+    node8.id = nextNodeId_++;
+    node8.name = "Multi-Head Attention";
+    node8.isExpandable = true;
+    node8.parentId = -1;
+    node8.inputs.push_back(Port("query float32", PortType::FLOAT));
+    node8.inputs.push_back(Port("key float32", PortType::FLOAT));
+    node8.inputs.push_back(Port("value float32", PortType::FLOAT));
+    node8.outputs.push_back(Port("float32", PortType::FLOAT));
+    node8.outputs.push_back(Port("weights float64", PortType::FLOAT));
+
+    // Children of Node 8 (Complex attention internals with many ports)
+    Node node8_child0;
+    node8_child0.id = nextNodeId_++;
+    node8_child0.name = "Q Linear [256]";
+    node8_child0.isExpandable = false;
+    node8_child0.parentId = node8.id;
+    node8_child0.inputs.push_back(Port("float32", PortType::FLOAT));
+    node8_child0.outputs.push_back(Port("q_proj float32", PortType::FLOAT));
+    node8_child0.outputs.push_back(Port("q_bias float32", PortType::FLOAT));
+    node8_child0.parentInputPortMap = {0};  // Maps to query input
+    node8_child0.parentOutputPortMap = {-1, -1}; // Internal
+
+    Node node8_child1;
+    node8_child1.id = nextNodeId_++;
+    node8_child1.name = "K Linear [256]";
+    node8_child1.isExpandable = false;
+    node8_child1.parentId = node8.id;
+    node8_child1.inputs.push_back(Port("float32", PortType::FLOAT));
+    node8_child1.outputs.push_back(Port("k_proj float32", PortType::FLOAT));
+    node8_child1.outputs.push_back(Port("k_bias float32", PortType::FLOAT));
+    node8_child1.parentInputPortMap = {1};  // Maps to key input
+    node8_child1.parentOutputPortMap = {-1, -1}; // Internal
+
+    Node node8_child2;
+    node8_child2.id = nextNodeId_++;
+    node8_child2.name = "V Linear [256]";
+    node8_child2.isExpandable = false;
+    node8_child2.parentId = node8.id;
+    node8_child2.inputs.push_back(Port("float32", PortType::FLOAT));
+    node8_child2.outputs.push_back(Port("v_proj float32", PortType::FLOAT));
+    node8_child2.outputs.push_back(Port("v_bias float32", PortType::FLOAT));
+    node8_child2.parentInputPortMap = {2};  // Maps to value input
+    node8_child2.parentOutputPortMap = {-1, -1}; // Internal
+
+    Node node8_child3;
+    node8_child3.id = nextNodeId_++;
+    node8_child3.name = "MatMul [Q•K^T]";
+    node8_child3.isExpandable = false;
+    node8_child3.parentId = node8.id;
+    node8_child3.inputs.push_back(Port("q float32", PortType::FLOAT));
+    node8_child3.inputs.push_back(Port("k float32", PortType::FLOAT));
+    node8_child3.outputs.push_back(Port("scores float32", PortType::FLOAT));
+    node8_child3.parentInputPortMap = {-1, -1}; // Internal
+    node8_child3.parentOutputPortMap = {-1}; // Internal
+
+    Node node8_child4;
+    node8_child4.id = nextNodeId_++;
+    node8_child4.name = "Softmax";
+    node8_child4.isExpandable = false;
+    node8_child4.parentId = node8.id;
+    node8_child4.inputs.push_back(Port("float32", PortType::FLOAT));
+    node8_child4.outputs.push_back(Port("attn_weights float32", PortType::FLOAT));
+    node8_child4.outputs.push_back(Port("max_value float64", PortType::FLOAT));
+    node8_child4.parentInputPortMap = {-1}; // Internal
+    node8_child4.parentOutputPortMap = {-1, 1}; // Second output maps to parent weights output
+
+    Node node8_child5;
+    node8_child5.id = nextNodeId_++;
+    node8_child5.name = "MatMul [Attn•V]";
+    node8_child5.isExpandable = false;
+    node8_child5.parentId = node8.id;
+    node8_child5.inputs.push_back(Port("attn float32", PortType::FLOAT));
+    node8_child5.inputs.push_back(Port("v float32", PortType::FLOAT));
+    node8_child5.outputs.push_back(Port("float32", PortType::FLOAT));
+    node8_child5.parentInputPortMap = {-1, -1}; // Internal
+    node8_child5.parentOutputPortMap = {0}; // Maps to parent output
+
+    node8.childNodeIds.push_back(node8_child0.id);
+    node8.childNodeIds.push_back(node8_child1.id);
+    node8.childNodeIds.push_back(node8_child2.id);
+    node8.childNodeIds.push_back(node8_child3.id);
+    node8.childNodeIds.push_back(node8_child4.id);
+    node8.childNodeIds.push_back(node8_child5.id);
+
+    // Regular Node 9
+    Node node9;
+    node9.id = nextNodeId_++;
+    node9.name = "LayerNorm";
+    node9.isExpandable = false;
+    node9.parentId = -1;
+    node9.inputs.push_back(Port("float32", PortType::FLOAT));
+    node9.outputs.push_back(Port("float32", PortType::FLOAT));
+
+    // Regular Node 10
+    Node node10;
+    node10.id = nextNodeId_++;
+    node10.name = "Softmax [Logits]";
+    node10.isExpandable = false;
+    node10.parentId = -1;
+    node10.inputs.push_back(Port("float32", PortType::FLOAT));
+    node10.outputs.push_back(Port("float32", PortType::FLOAT));
+
+    // Regular Node 11
+    Node node11;
+    node11.id = nextNodeId_++;
+    node11.name = "Output [1000 classes]";
+    node11.isExpandable = false;
+    node11.parentId = -1;
+    node11.inputs.push_back(Port("float32", PortType::FLOAT));
+
+    // Add all nodes to model
+    nodes_.push_back(node0);
+    nodes_.push_back(node1);
+    nodes_.push_back(node1_child0);
+    nodes_.push_back(node1_child1);
+    nodes_.push_back(node1_child2);
+    nodes_.push_back(node1_child3);
+    nodes_.push_back(node2);
+    nodes_.push_back(node3);
+    nodes_.push_back(node4);
+    nodes_.push_back(node4_child0);
+    nodes_.push_back(node4_child1);
+    nodes_.push_back(node5);
+    nodes_.push_back(node6);
+    nodes_.push_back(node7);
+    nodes_.push_back(node8);
+    nodes_.push_back(node8_child0);
+    nodes_.push_back(node8_child1);
+    nodes_.push_back(node8_child2);
+    nodes_.push_back(node8_child3);
+    nodes_.push_back(node8_child4);
+    nodes_.push_back(node8_child5);
+    nodes_.push_back(node9);
+    nodes_.push_back(node10);
+    nodes_.push_back(node11);
+
+    // Build index
+    for (size_t i = 0; i < nodes_.size(); i++) {
+        nodeIdToIndex_[nodes_[i].id] = i;
+    }
+
+    // External connections (main graph flow - typical CNN architecture)
+    connections_.push_back(Connection(node0.id, 0, node1.id, 0));   // Input → Conv Block
+    connections_.push_back(Connection(node1.id, 0, node2.id, 0));   // Conv Block → MaxPool
+    connections_.push_back(Connection(node2.id, 0, node3.id, 0));   // MaxPool → Conv2D
+    connections_.push_back(Connection(node3.id, 0, node4.id, 0));   // Conv2D → Residual (branch a)
+    connections_.push_back(Connection(node2.id, 0, node4.id, 1));   // MaxPool → Residual (branch b, skip connection)
+    connections_.push_back(Connection(node4.id, 0, node5.id, 0));   // Residual → Flatten
+    connections_.push_back(Connection(node5.id, 0, node6.id, 0));   // Flatten → Dense[512]
+    connections_.push_back(Connection(node6.id, 0, node7.id, 0));   // Dense[512] → Dense[256]
+    connections_.push_back(Connection(node7.id, 0, node8.id, 0));   // Dense[256] → Attention (query)
+    connections_.push_back(Connection(node7.id, 0, node8.id, 1));   // Dense[256] → Attention (key)
+    connections_.push_back(Connection(node7.id, 0, node8.id, 2));   // Dense[256] → Attention (value)
+    connections_.push_back(Connection(node8.id, 0, node9.id, 0));   // Attention → LayerNorm
+    connections_.push_back(Connection(node9.id, 0, node10.id, 0));  // LayerNorm → Softmax
+    connections_.push_back(Connection(node10.id, 0, node11.id, 0)); // Softmax → Output
+
+    // Internal connections for Node 1 (Conv2D Block)
+    connections_.push_back(Connection(node1_child0.id, 0, node1_child1.id, 0));  // Conv → BatchNorm (data)
+    connections_.push_back(Connection(node1_child0.id, 1, node1_child1.id, 1));  // Conv → BatchNorm (stats)
+    connections_.push_back(Connection(node1_child1.id, 0, node1_child2.id, 0));  // BatchNorm → ReLU
+    connections_.push_back(Connection(node1_child2.id, 0, node1_child3.id, 0));  // ReLU → Dropout
+
+    // Internal connections for Node 4 (Residual Add)
+    connections_.push_back(Connection(node4_child0.id, 0, node4_child1.id, 0));  // Add → Scale
+
+    // Internal connections for Node 8 (Multi-Head Attention - complex graph)
+    connections_.push_back(Connection(node8_child0.id, 0, node8_child3.id, 0));  // Q → MatMul[Q•K^T]
+    connections_.push_back(Connection(node8_child1.id, 0, node8_child3.id, 1));  // K → MatMul[Q•K^T]
+    connections_.push_back(Connection(node8_child3.id, 0, node8_child4.id, 0));  // Scores → Softmax
+    connections_.push_back(Connection(node8_child4.id, 0, node8_child5.id, 0));  // Attn weights → MatMul[Attn•V]
+    connections_.push_back(Connection(node8_child2.id, 0, node8_child5.id, 1));  // V → MatMul[Attn•V]
+
+    printf("DataModel: Created AI Model Profiler Test Hierarchy\n");
+    printf("  - 12 root nodes (3 expandable: Conv2D Block, Residual Add, Multi-Head Attention)\n");
+    printf("  - Conv2D Block: 4 children (Conv2D, BatchNorm, ReLU, Dropout)\n");
+    printf("  - Residual Add: 2 children (Add, Scale)\n");
+    printf("  - Multi-Head Attention: 6 children with complex multi-input/output graph\n");
+    printf("  - Total: %zu nodes, %zu connections\n", nodes_.size(), connections_.size());
+}
+
 void DataModel::Clear() {
     nodes_.clear();
     connections_.clear();

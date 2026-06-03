@@ -200,17 +200,19 @@ int main(int, char**)
             // Step 1: Create data model (simulated backend)
             dataModel = new GraphData::DataModel();
             //dataModel->CreateNodesGrid(49,7);  // 1000 nodes, 33 per row
-            dataModel->CreateTestHierarchy();  // Test hierarchy: 3 roots + 5 children
+            //dataModel->CreateTestHierarchy();  // Simple test: 3 roots + 4 children
+            dataModel->CreateLargeTestHierarchy();  // Larger test: 11 roots + 8 children
 
             // Step 2: Create layout engine and compute positions
             layoutEngine = new LayoutEngine();
             layoutEngine->SetGridParameters(150.0f, 200.0f, 35.0f, 0.0f, 7); //33 for 200k
-            layoutEngine->SetNodesPerRow(7); //447 for 200k
-            layoutEngine->ComputeLayout(*dataModel);
+            layoutEngine->SetNodesPerRow(20); //447 for 200k
 
-            // Step 3: Bridge - Create ImGui nodes from new architecture
-            //CreateNodesFromArchitecture(graphView, *dataModel, *layoutEngine); //DELETE ME
-            //Below will replace the need for a bridge
+            // Choose layout algorithm:
+            //layoutEngine->ComputeLayout(*dataModel);          // Grid layout (simple, fast)
+            layoutEngine->ComputeLayoutLayered(*dataModel);  // Layered layout (hierarchical, reduces crossings)
+
+            // Step 3: Set Architecture pointers
             graphView.SetDataModel(dataModel);
             graphView.SetLayoutengine(layoutEngine);
 
@@ -244,7 +246,7 @@ int main(int, char**)
 
 
 
-            printf("=== NEW Architecture initialized successfully ===\n\n");
+            printf("=== Architecture initialized successfully ===\n\n");
 
             // Mark all tiles dirty for initial render
             tileCache.MarkAllDirty();
@@ -438,14 +440,8 @@ int main(int, char**)
         float minOffsetX = ImMax(0.0f, (float)width - visibleWorldWidth);
         float minOffsetY = ImMax(0.0f, (float)height - visibleWorldHeight);
 
-        printf("DEBUG camera clamp: minOffset=(%.0f, %.0f), cameraOffset before=(%.0f, %.0f)\n",
-               minOffsetX, minOffsetY, cameraOffset.x, cameraOffset.y);
-
         cameraOffset.x = ImClamp(cameraOffset.x, 0.0f, minOffsetX);
         cameraOffset.y = ImClamp(cameraOffset.y, 0.0f, minOffsetY);
-
-        printf("DEBUG camera clamp: cameraOffset after=(%.0f, %.0f)\n",
-               cameraOffset.x, cameraOffset.y);
 
         // NOTE: We don't mark tiles dirty when camera changes!
         // Tiles are pre-rendered and cached. Camera movement just changes which tiles we display.
@@ -488,7 +484,8 @@ int main(int, char**)
                     layoutEngine->CollapseNode(expandedSubgraphId);
 
                     // 3. Recompute layout
-                    layoutEngine->ComputeLayout(*dataModel);
+                   //layoutEngine->ComputeLayout(*dataModel);
+                    layoutEngine->ComputeLayoutLayered(*dataModel);
 
                     // 4. Update world bounds and minZoom
                     ImRect worldBounds = layoutEngine->GetWorldBounds();
@@ -527,8 +524,8 @@ int main(int, char**)
                     ImGui::NodeView* clickedNode = graphView.GetNodeAt(mouseWorld);
 
                     if (clickedNode) {
-                        // Check if this is an expandable node
-                        if (clickedNode->isExpandable) {
+                        // Check if this is an expandable node and Shift is pressed
+                        if (clickedNode->isExpandable && ImGui::GetIO().KeyShift) {
                         // 1. Capture old layout state for dirty region detection
                         std::map<int, ImVec2> oldPositions = layoutEngine->nodePositions_;
 
@@ -536,7 +533,8 @@ int main(int, char**)
                         layoutEngine->ToggleExpand(clickedNode->nodeId);
 
                         // 3. Recompute layout with new hierarchy state
-                        layoutEngine->ComputeLayout(*dataModel);
+                        //layoutEngine->ComputeLayout(*dataModel);
+                        layoutEngine->ComputeLayoutLayered(*dataModel);
 
                         // 4. Update world bounds and minZoom
                         ImRect worldBounds = layoutEngine->GetWorldBounds();

@@ -284,7 +284,7 @@ namespace ImGui
 		float body_height_;
 		NodeState state_;
 		NodeType type_;
-		const char* name_;
+		char name_[ImGuiNodesNamesMaxLen];  // Store name in buffer, not pointer
 		ImVector<NodesInput*> inputs_;
 		ImVector<NodesOutput*> outputs_;
 
@@ -387,18 +387,20 @@ namespace ImGui
 
 		NodeView(const char* name, NodeType type)
 		{
-			name_ = name;
+			strncpy(name_, name, ImGuiNodesNamesMaxLen - 1);
+			name_[ImGuiNodesNamesMaxLen - 1] = '\0';
 			type_ = type;
 			state_ = NodeStateFlag_Default;
 
 			area_name_.Min = ImVec2(0.0f, 0.0f);
-			area_name_.Max = ImGui::CalcTextSize(name);
+			area_name_.Max = ImGui::CalcTextSize(name_);
 			title_height_ = ImGuiNodesTitleHight * area_name_.GetHeight();
 		}
 
         NodeView()
         {
-            name_ = "Untitled";
+            strncpy(name_, "Untitled", ImGuiNodesNamesMaxLen - 1);
+            name_[ImGuiNodesNamesMaxLen - 1] = '\0';
             type_ = NodeType_Generic;
             state_ = NodeStateFlag_Default;
 

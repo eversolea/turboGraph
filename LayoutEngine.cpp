@@ -4,9 +4,41 @@
 #include <algorithm>
 #include <functional>
 
+// Additional includes for layered layout algorithm
+#include <map>
+#include <set>
+#include <vector>
+#include <queue>
+
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include <imgui.h>
 #include <imgui_internal.h>
+
+// Helper function: Calculate node width based on text length
+static float CalculateNodeWidth(const GraphData::Node& node, float minWidth = 150.0f) {
+    ImFont* font = ImGui::GetFont();
+    if (!font) {
+        printf("WARNING: ImGui font not available, using default width\n");
+        return 150.0f;  // Fallback if font not initialized
+    }
+
+    float fontSize = ImGui::GetFontSize();
+
+    // Measure text width
+    ImVec2 textSize = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, node.name.c_str());
+
+    // Add padding: left margin + text + right margin + icon space
+    float padding = 24.0f;  // Left/right padding (12px each side)
+    float iconSpace = node.isExpandable ? 28.0f : 0.0f;  // Space for +/- icon
+
+    float calculatedWidth = textSize.x + padding + iconSpace;
+
+    printf("  CalculateNodeWidth('%s'): textWidth=%.1f, padding=%.1f, icon=%.1f -> total=%.1f\n",
+           node.name.c_str(), textSize.x, padding, iconSpace, calculatedWidth);
+
+    // Ensure minimum width
+    return std::max(minWidth, calculatedWidth);
+}
 
 void LayoutEngine::ComputeLayout(const GraphData::DataModel& model) {
     auto start = std::chrono::high_resolution_clock::now();
@@ -20,17 +52,39 @@ void LayoutEngine::ComputeLayout(const GraphData::DataModel& model) {
     // Add padding around the entire layout
     float layoutPadding = 100.0f;
 
-    // Grid layout (same logic as original CreateNodesGrid)
+    printf("\nComputeLayout: Calculating widths for %zu nodes\n", activeNodes.size());
+
+    // First pass: Calculate node sizes and organize by column
+    int numRows = (activeNodes.size() + nodesPerRow_ - 1) / nodesPerRow_;
+    std::vector<float> columnMaxWidths(nodesPerRow_, 0.0f);
+
+    for (size_t i = 0; i < activeNodes.size(); i++) {
+        const auto& node = activeNodes[i];
+        float nodeWidth = CalculateNodeWidth(node);
+        nodeSizes_[node.id] = ImVec2(nodeWidth, nodeHeight_);
+
+        // Track max width per column
+        int col = i % nodesPerRow_;
+        columnMaxWidths[col] = std::max(columnMaxWidths[col], nodeWidth);
+    }
+
+    // Calculate cumulative X positions for each column
+    std::vector<float> columnXPositions(nodesPerRow_);
+    columnXPositions[0] = layoutPadding;
+    for (int col = 1; col < nodesPerRow_; col++) {
+        columnXPositions[col] = columnXPositions[col - 1] + columnMaxWidths[col - 1] + horizontalSpacing_;
+    }
+
+    // Second pass: Grid layout positioning using column positions
     for (size_t i = 0; i < activeNodes.size(); i++) {
         int col = i % nodesPerRow_;
         int row = i / nodesPerRow_;
 
         ImVec2 pos;
-        pos.x = layoutPadding + col * (nodeWidth_ + horizontalSpacing_);
+        pos.x = columnXPositions[col];
         pos.y = layoutPadding + row * (nodeHeight_ + verticalSpacing_);
 
         nodePositions_[activeNodes[i].id] = pos;
-        nodeSizes_[activeNodes[i].id] = ImVec2(nodeWidth_, nodeHeight_);
     }
 
     auto end = std::chrono::high_resolution_clock::now();
@@ -39,6 +93,299 @@ void LayoutEngine::ComputeLayout(const GraphData::DataModel& model) {
     printf("LayoutEngine: Computed layout for %zu active nodes in %lld ms\n",
            activeNodes.size(), duration.count());
 
+}
+
+void LayoutEngine::ComputeLayoutLayered(const GraphData::DataModel& model) {
+    auto start = std::chrono::high_resolution_clock::now();
+
+    nodePositions_.clear();
+    nodeSizes_.clear();
+
+    // Only layout ACTIVE nodes (root + expanded children)
+    std::vector<GraphData::Node> activeNodes = GetActiveNodes(model);
+
+    if (activeNodes.empty()) {
+        printf("LayoutEngine: No active nodes to layout\n");
+        return;
+    }
+
+    printf("\n=== ComputeLayoutLayered Debug ===\n");
+    printf("Active nodes (%zu total):\n", activeNodes.size());
+    for (const auto& node : activeNodes) {
+        printf("  Node %d: '%s' (parent=%d, expandable=%d)\n",
+               node.id, node.name.c_str(), node.parentId, node.isExpandable);
+    }
+
+    // Build adjacency lists for active nodes only
+    std::map<int, std::vector<int>> outgoing;  // nodeId -> [target nodeIds]
+    std::map<int, std::vector<int>> incoming;  // nodeId -> [source nodeIds]
+    std::map<int, const GraphData::Node*> nodeById;
+
+    for (const auto& node : activeNodes) {
+        nodeById[node.id] = &node;
+        outgoing[node.id] = {};
+        incoming[node.id] = {};
+    }
+
+    // Build edge lists with connection substitution for expanded nodes
+    printf("\nProcessing connections (with substitution for expanded nodes):\n");
+    int connectionCount = 0;
+    int substitutedCount = 0;
+
+    for (const auto& conn : model.GetConnections()) {
+        int actualSrcNodeId = conn.sourceNodeId;
+        int actualSrcPort = conn.sourcePortIndex;
+        int actualDstNodeId = conn.targetNodeId;
+        int actualDstPort = conn.targetPortIndex;
+
+        bool srcSubstituted = false;
+        bool dstSubstituted = false;
+
+        // Substitute source if it's expanded (not in active nodes)
+        // Must do this because the expanded node disspaears and is replaced by the subgraph it represents
+        if (nodeById.count(conn.sourceNodeId) == 0) {
+            // Source node is not active (likely expanded) - find child that provides this output
+            const GraphData::Node* child = model.FindChildProvidingOutputPort(
+                conn.sourceNodeId, conn.sourcePortIndex);
+
+            if (child && nodeById.count(child->id)) {
+                actualSrcNodeId = child->id;
+                actualSrcPort = model.FindChildPortIndex(child->parentOutputPortMap, conn.sourcePortIndex);
+                srcSubstituted = true;
+            } else {
+                // No active child provides this port - skip connection
+                continue;
+            }
+        }
+
+        // Substitute target if it's expanded (not in active nodes)
+        if (nodeById.count(conn.targetNodeId) == 0) {
+            // Target node is not active (likely expanded) - find child that accepts this input
+            const GraphData::Node* child = model.FindChildAcceptingInputPort(
+                conn.targetNodeId, conn.targetPortIndex);
+
+            if (child && nodeById.count(child->id)) {
+                actualDstNodeId = child->id;
+                actualDstPort = model.FindChildPortIndex(child->parentInputPortMap, conn.targetPortIndex);
+                dstSubstituted = true;
+            } else {
+                // No active child accepts this port - skip connection
+                continue;
+            }
+        }
+
+        // Now we have actual active node IDs - add the connection
+        if (nodeById.count(actualSrcNodeId) && nodeById.count(actualDstNodeId)) {
+            const GraphData::Node* srcNode = nodeById[actualSrcNodeId];
+            const GraphData::Node* dstNode = nodeById[actualDstNodeId];
+
+            if (srcSubstituted || dstSubstituted) {
+                printf("  [SUBSTITUTED] ");
+                substitutedCount++;
+            } else {
+                printf("  ");
+            }
+
+            printf("%s (id=%d) -> %s (id=%d)",
+                   srcNode->name.c_str(), actualSrcNodeId,
+                   dstNode->name.c_str(), actualDstNodeId);
+
+            if (srcSubstituted) {
+                printf(" [src: %d->%d]", conn.sourceNodeId, actualSrcNodeId);
+            }
+            if (dstSubstituted) {
+                printf(" [dst: %d->%d]", conn.targetNodeId, actualDstNodeId);
+            }
+            printf("\n");
+
+            outgoing[actualSrcNodeId].push_back(actualDstNodeId);
+            incoming[actualDstNodeId].push_back(actualSrcNodeId);
+            connectionCount++;
+        }
+    }
+    printf("Total connections: %d (%d substituted)\n", connectionCount, substitutedCount);
+
+    // Phase 1: Layer Assignment (Topological Sort with Longest Path)
+    printf("\nPhase 1: Layer Assignment\n");
+    std::map<int, int> nodeLayers;  // nodeId -> layer index
+    std::map<int, int> inDegree;
+
+    // Calculate in-degrees
+    printf("In-degrees:\n");
+    for (const auto& node : activeNodes) {
+        inDegree[node.id] = incoming[node.id].size();
+        printf("  Node %d (%s): in-degree=%d\n",
+               node.id, node.name.c_str(), inDegree[node.id]);
+    }
+
+    // BFS-based topological sort with layer assignment
+    std::queue<int> queue;
+    printf("\nStarting nodes (in-degree = 0):\n");
+    for (const auto& node : activeNodes) {
+        if (inDegree[node.id] == 0) {
+            queue.push(node.id);
+            nodeLayers[node.id] = 0;  // Start at layer 0
+            printf("  Node %d (%s) -> Layer 0\n", node.id, node.name.c_str());
+        }
+    }
+
+    int maxLayer = 0;
+    printf("\nLayer assignment process:\n");
+    while (!queue.empty()) {
+        int currentId = queue.front();
+        queue.pop();
+
+        int currentLayer = nodeLayers[currentId];
+        const GraphData::Node* currentNode = nodeById[currentId];
+
+        for (int targetId : outgoing[currentId]) {
+            // Assign target to next layer (longest path)
+            int proposedLayer = currentLayer + 1;
+            if (nodeLayers.count(targetId) == 0 || nodeLayers[targetId] < proposedLayer) {
+                const GraphData::Node* targetNode = nodeById[targetId];
+                printf("  %s (layer %d) -> %s: assign layer %d\n",
+                       currentNode->name.c_str(), currentLayer,
+                       targetNode->name.c_str(), proposedLayer);
+                nodeLayers[targetId] = proposedLayer;
+                maxLayer = std::max(maxLayer, proposedLayer);
+            }
+
+            inDegree[targetId]--;
+            if (inDegree[targetId] == 0) {
+                queue.push(targetId);
+            }
+        }
+    }
+
+    // Handle cycles (nodes not yet assigned)
+    printf("\nChecking for cycles:\n");
+    for (const auto& node : activeNodes) {
+        if (nodeLayers.count(node.id) == 0) {
+            nodeLayers[node.id] = maxLayer + 1;
+            printf("  Node %d (%s) has cycle, placing at layer %d\n",
+                   node.id, node.name.c_str(), maxLayer + 1);
+        }
+    }
+
+    printf("\nFinal layer assignments:\n");
+    for (const auto& node : activeNodes) {
+        printf("  Layer %d: Node %d (%s, parent=%d)\n",
+               nodeLayers[node.id], node.id, node.name.c_str(), node.parentId);
+    }
+
+    // Phase 2: Organize nodes by layer
+    printf("\nPhase 2: Organizing nodes by layer\n");
+    std::vector<std::vector<int>> layers(maxLayer + 2);  // Extra layer for cycles
+    for (const auto& node : activeNodes) {
+        int layer = nodeLayers[node.id];
+        layers[layer].push_back(node.id);
+    }
+
+    // Print layer organization
+    for (size_t layerIdx = 0; layerIdx < layers.size(); layerIdx++) {
+        if (layers[layerIdx].empty()) continue;
+        printf("  Layer %zu (%zu nodes):\n", layerIdx, layers[layerIdx].size());
+        for (int nodeId : layers[layerIdx]) {
+            const GraphData::Node* node = nodeById[nodeId];
+            printf("    - Node %d: %s (parent=%d)\n", nodeId, node->name.c_str(), node->parentId);
+        }
+    }
+
+    // Phase 3: Simple crossing reduction (median heuristic - 1 pass)
+    // For each layer, sort nodes by median position of their neighbors in previous layer
+    for (int layerIdx = 1; layerIdx <= maxLayer; layerIdx++) {
+        std::vector<std::pair<float, int>> nodeMedians;  // (median position, nodeId)
+
+        for (int nodeId : layers[layerIdx]) {
+            // Find positions of incoming nodes in previous layer
+            std::vector<int> incomingPositions;
+            for (int srcId : incoming[nodeId]) {
+                if (nodeLayers[srcId] == layerIdx - 1) {
+                    // Find position of srcId in previous layer
+                    auto it = std::find(layers[layerIdx - 1].begin(),
+                                       layers[layerIdx - 1].end(), srcId);
+                    if (it != layers[layerIdx - 1].end()) {
+                        incomingPositions.push_back(it - layers[layerIdx - 1].begin());
+                    }
+                }
+            }
+
+            // Calculate median position
+            float median = 0.0f;
+            if (!incomingPositions.empty()) {
+                std::sort(incomingPositions.begin(), incomingPositions.end());
+                size_t mid = incomingPositions.size() / 2;
+                if (incomingPositions.size() % 2 == 0) {
+                    median = (incomingPositions[mid - 1] + incomingPositions[mid]) / 2.0f;
+                } else {
+                    median = incomingPositions[mid];
+                }
+            } else {
+                // No incoming edges, use current position as median
+                auto it = std::find(layers[layerIdx].begin(), layers[layerIdx].end(), nodeId);
+                median = static_cast<float>(it - layers[layerIdx].begin());
+            }
+
+            nodeMedians.push_back({median, nodeId});
+        }
+
+        // Sort by median position
+        std::sort(nodeMedians.begin(), nodeMedians.end());
+
+        // Update layer with sorted order
+        layers[layerIdx].clear();
+        for (const auto& [median, nodeId] : nodeMedians) {
+            layers[layerIdx].push_back(nodeId);
+        }
+    }
+
+    // Phase 4: Coordinate Assignment (Left-to-Right flow with dynamic widths)
+    printf("\nPhase 4: Coordinate Assignment\n");
+    float layoutPadding = 100.0f;
+    float layerSpacing = horizontalSpacing_ * 2.0f;  // More horizontal space between layers
+
+    // First pass: Calculate node sizes and max width per layer
+    std::vector<float> maxLayerWidths(layers.size(), 0.0f);
+    for (size_t layerIdx = 0; layerIdx < layers.size(); layerIdx++) {
+        const auto& layer = layers[layerIdx];
+        for (int nodeId : layer) {
+            const GraphData::Node* node = nodeById[nodeId];
+            float nodeWidth = CalculateNodeWidth(*node);
+            nodeSizes_[nodeId] = ImVec2(nodeWidth, nodeHeight_);
+            maxLayerWidths[layerIdx] = std::max(maxLayerWidths[layerIdx], nodeWidth);
+            printf("  Node %d (%s): width=%.1f\n", nodeId, node->name.c_str(), nodeWidth);
+        }
+    }
+
+    // Second pass: Position nodes using accumulated layer widths
+    float currentX = layoutPadding;
+    for (size_t layerIdx = 0; layerIdx < layers.size(); layerIdx++) {
+        const auto& layer = layers[layerIdx];
+
+        if (layer.empty()) continue;
+
+        float yStart = layoutPadding;  // Top-aligned
+
+        // Position nodes in this layer
+        for (size_t i = 0; i < layer.size(); i++) {
+            int nodeId = layer[i];
+
+            ImVec2 pos;
+            pos.x = currentX;
+            pos.y = yStart + i * (nodeHeight_ + verticalSpacing_);
+
+            nodePositions_[nodeId] = pos;
+        }
+
+        // Advance X position by max width in this layer + spacing
+        currentX += maxLayerWidths[layerIdx] + layerSpacing;
+    }
+
+    auto end = std::chrono::high_resolution_clock::now();
+    auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end - start);
+
+    printf("LayoutEngine: Computed layered layout for %zu active nodes (%d layers) in %lld ms\n",
+           activeNodes.size(), maxLayer + 1, duration.count());
 }
 
 void LayoutEngine::ToggleExpand(int nodeId) {

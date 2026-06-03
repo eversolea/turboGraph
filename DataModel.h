@@ -95,6 +95,7 @@ public:
 
     // Test data generation
     void CreateTestHierarchy();
+    void CreateLargeTestHierarchy();
 
     // Port mapping helpers (for connection substitution)
     const Node* FindChildProvidingOutputPort(int parentId, int parentPortIdx) const;

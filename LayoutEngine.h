@@ -30,10 +30,14 @@ public:
 
 public:
     LayoutEngine() = default;
-    virtual ~LayoutEngine() = default;
+    ~LayoutEngine() = default;
 
-    // Primary layout computation (virtual for future override)
-    virtual void ComputeLayout(const GraphData::DataModel& model);
+    // Grid layout - simple positioning in rows and columns
+    void ComputeLayout(const GraphData::DataModel& model);
+
+    // Layered layout - hierarchical layout following edge direction
+    // Based on simplified Sugiyama algorithm (topological sort + crossing reduction)
+    void ComputeLayoutLayered(const GraphData::DataModel& model);
 
     // Hierarchy management (expand/collapse state + active node calculation)
     void ToggleExpand(int nodeId);

@@ -165,12 +165,57 @@ namespace ImGui
 		}
 
 		NodeView* viewNode = CreateNodeFromDesc(&desc, position);
-		viewNode->name_ = dataNode.name.c_str();
+		// Note: viewNode->name_ already set by CreateNodeFromDesc (points to desc.name_)
+		// Do NOT reassign here to dataNode.name.c_str() - that would create a dangling pointer!
 		viewNode->nodeId = dataNode.id;
 
 		// Copy hierarchy state for expand/collapse indicator
 		viewNode->isExpandable = dataNode.isExpandable;
 		viewNode->isExpanded = layoutEngine->IsExpanded(dataNode.id);
+
+		// Apply dynamic size from LayoutEngine by rebuilding geometry
+		ImVec2 calculatedSize = layoutEngine->GetNodeSize(dataNode.id);
+
+		// Calculate current input/output sizes
+		ImVec2 inputsSize(0, 0);
+		ImVec2 outputsSize(0, 0);
+		for (const auto* input : viewNode->inputs_) {
+			inputsSize.x = ImMax(inputsSize.x, input->area_input_.GetWidth());
+			inputsSize.y += input->area_input_.GetHeight();
+		}
+		for (const auto* output : viewNode->outputs_) {
+			outputsSize.x = ImMax(outputsSize.x, output->area_output_.GetWidth());
+			outputsSize.y += output->area_output_.GetHeight();
+		}
+
+		// Force the node to be EXACTLY the width LayoutEngine calculated
+		// BuildNodeGeometry calculates: width = inputsSize.x + outputsSize.x + separator
+		// We need: finalWidth = desiredWidth
+		// So: inputsSize.x + outputsSize.x = desiredWidth - separator
+		float separator = ImGuiNodesHSeparation * viewNode->area_name_.GetHeight();
+		float desiredWidth = calculatedSize.x;
+		float desiredIOWidth = desiredWidth - separator;
+
+		// Scale inputs and outputs proportionally to fill desired width
+		float currentIOWidth = inputsSize.x + outputsSize.x;
+		if (currentIOWidth > 0) {
+			float scale = desiredIOWidth / currentIOWidth;
+			inputsSize.x *= scale;
+			outputsSize.x *= scale;
+		} else {
+			// No inputs/outputs - split width evenly
+			inputsSize.x = desiredIOWidth * 0.5f;
+			outputsSize.x = desiredIOWidth * 0.5f;
+		}
+
+		// Reset area_name_ to origin before rebuilding (BuildNodeGeometry uses relative Translate)
+		ImVec2 nameSize = viewNode->area_name_.GetSize();
+		viewNode->area_name_.Min = ImVec2(0.0f, 0.0f);
+		viewNode->area_name_.Max = nameSize;
+
+		// Rebuild geometry with adjusted dimensions
+		viewNode->BuildNodeGeometry(inputsSize, outputsSize);
+		viewNode->TranslateNode(position);
 
 		nodeViewCache_[dataNode.id] = viewNode;
 		return viewNode;
