@@ -140,6 +140,16 @@ namespace ImGui
 			// Update hierarchy state even for cached nodes (expand state may have changed)
 			it->second->isExpandable = dataNode.isExpandable;
 			it->second->isExpanded = layoutEngine->IsExpanded(dataNode.id);
+
+			// Update position from LayoutEngine (source of truth for both layout and drag)
+			if (layoutEngine->HasNodePosition(dataNode.id)) {
+				ImVec2 layoutPos = layoutEngine->GetNodePosition(dataNode.id);
+				ImVec2 delta = layoutPos - it->second->area_node_.Min;
+				if (delta.x != 0.0f || delta.y != 0.0f) {
+					it->second->TranslateNode(delta);
+				}
+			}
+
 			return it->second;  // Return cached object
 		}
 
@@ -660,6 +670,11 @@ void GraphView::DragSelectedNodes(ImVec2 worldDelta)
 		if (node->state_ & NodeStateFlag_Selected)
 		{
 			node->TranslateNode(worldDelta, false);
+
+			// Update LayoutEngine position (make it the source of truth)
+			if (layoutEngine) {
+				layoutEngine->nodePositions_[node->nodeId] = node->area_node_.Min;
+			}
 		}
 	}
 }

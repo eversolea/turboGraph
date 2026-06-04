@@ -120,7 +120,7 @@ int main(int, char**)
     ImGui_ImplSDL2_InitForOpenGL(window, gl_context);
     ImGui_ImplOpenGL3_Init(glsl_version);
 
-    // After ImGui_ImplOpenGL3_Init(glsl_version);
+    // Get opengl methods beyond opengl 1.0 that we need 
     typedef void (*PFNGLGENFRAMEBUFFERSPROC)(GLsizei, GLuint*);
     typedef void (*PFNGLBINDFRAMEBUFFERPROC)(GLenum, GLuint);
     typedef void (*PFNGLFRAMEBUFFERTEXTURE2DPROC)(GLenum, GLenum, GLenum, GLuint, GLint);
@@ -131,13 +131,13 @@ int main(int, char**)
     auto glFramebufferTexture2D = (PFNGLFRAMEBUFFERTEXTURE2DPROC)SDL_GL_GetProcAddress("glFramebufferTexture2D");
     auto glCheckFramebufferStatus = (PFNGLCHECKFRAMEBUFFERSTATUSPROC)SDL_GL_GetProcAddress("glCheckFramebufferStatus");
 
-    // Setup Tile Cache for rendering (replaces single FBO)
+    // Setup Tile Cache for rendering (The Tile Cache keeps track of FBO tiles that make up the whole world space)
     TileCache tileCache;
     tileCache.Initialize(SDL_GL_GetProcAddress);
 
-    // Node graph world space dimensions (calculated from node bounds later)
-    int width = 13937;
-    int height = 7243;
+    // Graph View world space dimensions (calculated from node bounds later)
+    int width;
+    int height;
 
     ImVec4 clear_color = ImVec4(0.45f, 0.55f, 0.60f, 1.00f);
 
@@ -179,8 +179,8 @@ int main(int, char**)
             needsRender = true;
         }
 
-        // Camera state (declared here so visible tiles can be calculated)
-        static ImVec2 cameraOffset = ImVec2(0.0f, 0.0f);
+        // Camera state
+        static ImVec2 cameraOffset = ImVec2(0.0f, 0.0f); //World position at top left of viewport
         static float cameraZoom = 0.5f;  // Start zoomed out (will auto-fit on first scroll)
         static float minZoom = 0.1f;  // Minimum zoom (fit entire world)
 
@@ -193,9 +193,6 @@ int main(int, char**)
             ImGui_ImplOpenGL3_NewFrame();
             ImGui_ImplSDL2_NewFrame();
             ImGui::NewFrame();
-
-            // === NEW ARCHITECTURE: DataModel + LayoutEngine ===
-            printf("\n=== Initializing NEW Architecture ===\n");
 
             // Step 1: Create data model (simulated backend)
             dataModel = new GraphData::DataModel();
@@ -221,32 +218,20 @@ int main(int, char**)
             width = (int)worldBounds.GetWidth();
             height = (int)worldBounds.GetHeight();
 
-            // Set initial camera zoom to fit all nodes (padding already in world bounds)
-            // Use window size since GetContentRegionAvail() isn't reliable during setup
-            // Add 10% buffer so the padding is visible as breathing room, not just at edge of viewport
-            printf("Window size: %dx%d, World size: %dx%d\n", window_width, window_height, width, height);
+            // Set initial camera zoom to fit all nodes
+            //   Using window size since GetContentRegionAvail() isn't reliable during setup
+            //   Add 10% buffer so the padding is visible as breathing room, not just at edge of viewport
             float minZoomX = ((float)window_width * 0.9f) / (float)width;
             float minZoomY = ((float)window_height * 0.9f) / (float)height;
             minZoom = ImMin(minZoomX, minZoomY);
             cameraZoom = minZoom;
-
+#if debug
+            printf("Window size: %dx%d, World size: %dx%d\n", window_width, window_height, width, height);
             printf("World size from LayoutEngine: %dx%d\n", width, height);
             printf("LayoutEngine bounds: Min(%.1f, %.1f) Max(%.1f, %.1f)\n",
                    worldBounds.Min.x, worldBounds.Min.y, worldBounds.Max.x, worldBounds.Max.y);
             printf("Initial camera zoom: %.2f\n", cameraZoom);
-
-            // OLD: Debug code that calculated bounds from nodeViewCache (which is empty at init)
-            //ImVec2 boundsMin, boundsMax;
-            //ImVec2 boundsSize = CalculateNodesBounds(graphView, boundsMin, boundsMax);
-            //printf("Actual node bounds: Min(%.1f, %.1f) Max(%.1f, %.1f) Size(%.1f, %.1f)\n",
-            //       boundsMin.x, boundsMin.y, boundsMax.x, boundsMax.y, boundsSize.x, boundsSize.y);
-            //width = (int)boundsSize.x;
-            //height = (int)boundsSize.y;
-            //printf("Updated world size to actual bounds: %dx%d\n", width, height);
-
-
-
-            printf("=== Architecture initialized successfully ===\n\n");
+#endif
 
             // Mark all tiles dirty for initial render
             tileCache.MarkAllDirty();
@@ -260,6 +245,7 @@ int main(int, char**)
         ImVec2 worldSize = ImVec2((float)width, (float)height);
         std::vector<Tile*> visibleTiles = tileCache.GetVisibleTiles(cameraOffset, cameraZoom, nodeEditorSize, worldSize);
 
+#if debug
         // Debug: Print visible tiles and camera state during interaction
         static int lastVisibleCount = -1;
         static float lastZoom = -1.0f;
@@ -269,6 +255,7 @@ int main(int, char**)
             lastVisibleCount = (int)visibleTiles.size();
             lastZoom = cameraZoom;
         }
+#endif
 
         // Check if any visible tiles are dirty (either from node changes or re-allocation)
         bool anyTilesDirty = false;
@@ -336,8 +323,6 @@ int main(int, char**)
         // Evict old tiles if over memory limit (runs every frame, not just when rendering)
         // This ensures newly visible tiles are properly marked as needing re-render
         tileCache.EvictLRU();
-        //printf("After eviction: %d tiles still allocated (target was %d)\n",
-        //    tileCache.GetAllocatedTileCount(), tileCache.MAX_CACHED_TILES);
 
         // Render UI
         ImGui_ImplOpenGL3_NewFrame();
@@ -413,13 +398,11 @@ int main(int, char**)
             ImVec2 mousePos = ImGui::GetIO().MousePos;
             ImVec2 canvasPos = windowPos;  // Use the canvas position from earlier
 
-            // Mouse position relative to canvas
+            // Calculate Mouse position relative to canvas, and World position at cursor before zoom: 
             ImVec2 mouseLocalPos = ImVec2(
                 mousePos.x - canvasPos.x,
                 mousePos.y - canvasPos.y
-            );
-
-            // World position at cursor before zoom: worldPos = cameraOffset + (mouseLocalPos / oldZoom)
+            ); 
             ImVec2 worldPosAtCursor = ImVec2(
                 cameraOffset.x + mouseLocalPos.x / oldZoom,
                 cameraOffset.y + mouseLocalPos.y / oldZoom
@@ -430,39 +413,35 @@ int main(int, char**)
             cameraOffset.y = worldPosAtCursor.y - mouseLocalPos.y / cameraZoom;
         }
 
-        // Clamp camera bounds to prevent showing empty space beyond world edges
+        // Clamp camera bounds to prevent showing empty space beyond world edges of [0,0] to [width, height]
         // With 1:1 pixel mapping: visibleWorldSize = viewportSize / zoom
         float visibleWorldWidth = regionAvail.x / cameraZoom;
         float visibleWorldHeight = regionAvail.y / cameraZoom;
-
-        // Clamp so we never show beyond [0,0] to [width, height]
-        // Min offset: when right/bottom edge of viewport reaches world right/bottom
-        float minOffsetX = ImMax(0.0f, (float)width - visibleWorldWidth);
+        float minOffsetX = ImMax(0.0f, (float)width - visibleWorldWidth); //when bottom right of viewport -> bottom right of world
         float minOffsetY = ImMax(0.0f, (float)height - visibleWorldHeight);
 
         cameraOffset.x = ImClamp(cameraOffset.x, 0.0f, minOffsetX);
         cameraOffset.y = ImClamp(cameraOffset.y, 0.0f, minOffsetY);
 
-        // NOTE: We don't mark tiles dirty when camera changes!
-        // Tiles are pre-rendered and cached. Camera movement just changes which tiles we display.
+        // We don't mark tiles dirty when camera changes - Tiles are pre-rendered and cached.
         // Tiles only become dirty when:
         // 1. First created (isDirty = true in constructor)
         // 2. User edits nodes (handled by mouse click below)
 
         // Track interaction state to determine if we need continuous rendering
-        bool isCurrentlyInteracting = false;
+        isInteracting = false;
 
         // Check if user is actively interacting
         if (ImGui::IsItemHovered()) {
             // Pan camera (Right mouse drag)
             if (ImGui::IsMouseDragging(ImGuiMouseButton_Right)) {
-                isCurrentlyInteracting = true;  // Panning
+                isInteracting = true;  // Panning
                 needsRender = true;
             }
 
             // Zoom camera (Mouse wheel)
             if (ImGui::GetIO().MouseWheel != 0.0f) {
-                isCurrentlyInteracting = true;  // Zooming
+                isInteracting = true;  // Zooming
                 needsRender = true;
             }
 
@@ -477,45 +456,47 @@ int main(int, char**)
 
                 if (expandedSubgraphId != -1 && ImGui::GetIO().KeyShift) {
                     // Clicked on subgraph boundary - collapse it
-                    // 1. Capture old layout state
-                    std::map<int, ImVec2> oldPositions = layoutEngine->nodePositions_;
+                    
+                    std::map<int, ImVec2> oldPositions = layoutEngine->nodePositions_; //Capture old layout state
+                    layoutEngine->CollapseNode(expandedSubgraphId); //Collapse the subgraph
 
-                    // 2. Collapse the subgraph
-                    layoutEngine->CollapseNode(expandedSubgraphId);
-
-                    // 3. Recompute layout
-                   //layoutEngine->ComputeLayout(*dataModel);
+                    //Recompute layout
+                    //layoutEngine->ComputeLayout(*dataModel);
                     layoutEngine->ComputeLayoutLayered(*dataModel);
 
-                    // 4. Update world bounds and minZoom
+                    //Update world bounds and minZoom
                     ImRect worldBounds = layoutEngine->GetWorldBounds();
                     width = (int)worldBounds.GetWidth();
                     height = (int)worldBounds.GetHeight();
-                    // Use nodeEditorSize (previous frame) instead of GetContentRegionAvail()
-                    // which isn't valid yet during click handler
+
                     // Add 10% buffer so padding is visible
+                    // Using nodeEditorSize (previous frame) instead of GetContentRegionAvail() b/c isn't valid yet during click handler
                     float minZoomX = (nodeEditorSize.x * 0.9f) / (float)width;
                     float minZoomY = (nodeEditorSize.y * 0.9f) / (float)height;
                     minZoom = ImMin(minZoomX, minZoomY);
 
-                    // 5. Find which regions changed
+                    //Find which regions changed, then mark changed tiles dirty
                     std::vector<ImRect> changedRegions = layoutEngine->GetChangedRegions(oldPositions);
-
-                    // 5. Mark only affected tiles dirty
                     for (const ImRect& region : changedRegions) {
                         tileCache.MarkDirty(region);
                     }
 
-                    // 6. Clear node view cache
-                    for (auto& pair : graphView.nodeViewCache_) {
-                        delete pair.second;
+                    // Selectively clear cache: only remove collapsed parent and its children
+                    const GraphData::Node* collapsedNode = dataModel->GetNode(expandedSubgraphId);
+                    if (collapsedNode) {
+                        // Remove all children from cache
+                        for (int childId : collapsedNode->childNodeIds) {
+                            auto it = graphView.nodeViewCache_.find(childId);
+                            if (it != graphView.nodeViewCache_.end()) {
+                                delete it->second;
+                                graphView.nodeViewCache_.erase(it);
+                            }
+                        }
                     }
-                    graphView.nodeViewCache_.clear();
-
-                    // 7. Invalidate connection cache
+                    // Note: collapsed parent node will be recreated when it becomes active again
                     graphView.connectionCacheValid_ = false;
 
-                    // 8. Trigger re-render
+                    //Trigger re-render
                     nodesDirty = true;
                     needsRender = true;
                 }
@@ -526,47 +507,46 @@ int main(int, char**)
                     if (clickedNode) {
                         // Check if this is an expandable node and Shift is pressed
                         if (clickedNode->isExpandable && ImGui::GetIO().KeyShift) {
-                        // 1. Capture old layout state for dirty region detection
-                        std::map<int, ImVec2> oldPositions = layoutEngine->nodePositions_;
 
-                        // 2. Toggle expand state in LayoutEngine
-                        layoutEngine->ToggleExpand(clickedNode->nodeId);
+                            //Capture old layout state for dirty region detection
+                            std::map<int, ImVec2> oldPositions = layoutEngine->nodePositions_;
 
-                        // 3. Recompute layout with new hierarchy state
-                        //layoutEngine->ComputeLayout(*dataModel);
-                        layoutEngine->ComputeLayoutLayered(*dataModel);
+                            //Toggle expand state in LayoutEngine
+                            layoutEngine->ToggleExpand(clickedNode->nodeId);
 
-                        // 4. Update world bounds and minZoom
-                        ImRect worldBounds = layoutEngine->GetWorldBounds();
-                        width = (int)worldBounds.GetWidth();
-                        height = (int)worldBounds.GetHeight();
-                        // Use nodeEditorSize (previous frame) instead of GetContentRegionAvail()
-                        // which isn't valid yet during click handler
-                        // Add 10% buffer so padding is visible
-                        float minZoomX = (nodeEditorSize.x * 0.9f) / (float)width;
-                        float minZoomY = (nodeEditorSize.y * 0.9f) / (float)height;
-                        minZoom = ImMin(minZoomX, minZoomY);
+                            //Recompute layout with new hierarchy state
+                            //layoutEngine->ComputeLayout(*dataModel);
+                            layoutEngine->ComputeLayoutLayered(*dataModel);
 
-                        // 5. Find which regions changed
-                        std::vector<ImRect> changedRegions = layoutEngine->GetChangedRegions(oldPositions);
+                            //Update world bounds and minZoom
+                            ImRect worldBounds = layoutEngine->GetWorldBounds();
+                            width = (int)worldBounds.GetWidth();
+                            height = (int)worldBounds.GetHeight();
 
-                        // 5. Mark only affected tiles dirty
-                        for (const ImRect& region : changedRegions) {
-                            tileCache.MarkDirty(region);
-                        }
+                            // Add 10% buffer so padding is visible
+                            // Using nodeEditorSize (previous frame) instead of GetContentRegionAvail() b/c isn't valid yet during click handler
+                            float minZoomX = (nodeEditorSize.x * 0.9f) / (float)width;
+                            float minZoomY = (nodeEditorSize.y * 0.9f) / (float)height;
+                            minZoom = ImMin(minZoomX, minZoomY);
 
-                        // 6. Clear node view cache (nodes appeared/disappeared)
-                        for (auto& pair : graphView.nodeViewCache_) {
-                            delete pair.second;
-                        }
-                        graphView.nodeViewCache_.clear();
+                            //Find which regions changed, mark them dirty
+                            std::vector<ImRect> changedRegions = layoutEngine->GetChangedRegions(oldPositions);
+                            for (const ImRect& region : changedRegions) {
+                                tileCache.MarkDirty(region);
+                            }
 
-                        // 7. Invalidate connection cache (connections need to remap)
-                        graphView.connectionCacheValid_ = false;
+                            // Selectively clear cache: only remove expanded parent (it's being replaced by children)
+                            auto it = graphView.nodeViewCache_.find(clickedNode->nodeId);
+                            if (it != graphView.nodeViewCache_.end()) {
+                                delete it->second;
+                                graphView.nodeViewCache_.erase(it);
+                            }
+                            // Note: children will be created fresh when GetNodeView is called for them
+                            graphView.connectionCacheValid_ = false;
 
-                        // 8. Trigger re-render
-                        nodesDirty = true;
-                        needsRender = true;
+                            //Trigger re-render
+                            nodesDirty = true;
+                            needsRender = true;
                         } else {
                             // Select node (hold Ctrl to add to selection)
                             bool addToSelection = ImGui::GetIO().KeyCtrl;
@@ -596,13 +576,10 @@ int main(int, char**)
                 }
 
                 nodesDirty = true;
-                isCurrentlyInteracting = true;  // Dragging nodes
+                isInteracting = true;  // Dragging nodes
                 needsRender = true;
             }
         }
-
-        // Update interaction flag for next frame
-        isInteracting = isCurrentlyInteracting;
 
         // Reset needsRender flag after this frame (unless still interacting)
         if (!isInteracting && !nodesDirty) {
@@ -617,11 +594,11 @@ int main(int, char**)
 
         ImGui::Render();
 
-        
+#if debug
         // Debug: Check what DisplaySize was used for rendering
-        //ImVec2 renderDisplaySize = ImGui::GetIO().DisplaySize;
-        //printf("Rendering to FBO with DisplaySize: %.0f x %.0f (FBO actual: %d x %d)\n", renderDisplaySize.x, renderDisplaySize.y, width, height);
- 
+        ImVec2 renderDisplaySize = ImGui::GetIO().DisplaySize;
+        printf("Rendering to FBO with DisplaySize: %.0f x %.0f (FBO actual: %d x %d)\n", renderDisplaySize.x, renderDisplaySize.y, width, height);
+#endif
 
         glViewport(0, 0, (int)io.DisplaySize.x, (int)io.DisplaySize.y);
         glClearColor(clear_color.x, clear_color.y, clear_color.z, clear_color.w);
