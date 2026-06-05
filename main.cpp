@@ -196,14 +196,14 @@ int main(int, char**)
 
             // Step 1: Create data model (simulated backend)
             dataModel = new GraphData::DataModel();
-            dataModel->CreateNodesGrid(200000,7);  // 1000 nodes, 33 per row
+            dataModel->CreateNodesGrid(200000,223);  // 1000 nodes, 33 per row
             //dataModel->CreateTestHierarchy();  // Simple test: 3 roots + 4 children
             //dataModel->CreateLargeTestHierarchy();  // Larger test: 11 roots + 8 children
 
             // Step 2: Create layout engine and compute positions
             layoutEngine = new LayoutEngine();
-            layoutEngine->SetGridParameters(150.0f, 200.0f, 35.0f, 0.0f, 33); //33 for 200k
-            layoutEngine->SetNodesPerRow(447); //447 for 200k
+            layoutEngine->SetGridParameters(150.0f, 200.0f, 35.0f, 0.0f, 223); //233 for 200k
+            layoutEngine->SetNodesPerRow(223); //223 for 200k
 
             // Choose layout algorithm:
             layoutEngine->ComputeLayout(*dataModel);          // Grid layout (simple, fast)
@@ -591,10 +591,10 @@ int main(int, char**)
         ImGui::Begin("FPS Counter");
         ImGui::Text("FPS: %.1f", ImGui::GetIO().Framerate);
 
-        // Tile statistics
+        // Tile statistics (reuse worldSize from earlier in the loop)
         int allocatedTiles = tileCache.GetAllocatedTileCount();
         int visibleTileCount = tileCache.GetVisibleTiles(cameraOffset, cameraZoom,
-                                                         windowSize, layoutEngine->GetWorldBounds()).size();
+                                                         nodeEditorSize, worldSize).size();
         ImGui::Text("Tiles: %d visible, %d allocated", visibleTileCount, allocatedTiles);
         ImGui::Text("Memory: ~%.1f GB", allocatedTiles * 268.0f / 1024.0f);
 
