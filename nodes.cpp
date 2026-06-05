@@ -329,19 +329,19 @@ namespace ImGui
 		std::vector<int> expandedParentIds;
 
 		// First pass: Render active nodes (root + expanded children)
-		std::vector<GraphData::Node> activeNodes = layoutEngine->GetActiveNodes(*dataModel);
-		for (GraphData::Node dataNode : activeNodes)
+		std::vector<const GraphData::Node*> activeNodes = layoutEngine->GetActiveNodes(*dataModel);
+		for (const GraphData::Node* dataNode : activeNodes)
 		{
 			// Get position + size from LayoutEngine
-			ImVec2 pos = layoutEngine->GetNodePosition(dataNode.id);
+			ImVec2 pos = layoutEngine->GetNodePosition(dataNode->id);
 
-			NodeView* viewNode = GetNodeView(dataNode, pos);
+			NodeView* viewNode = GetNodeView(*dataNode, pos);
 
 			// Track if this node's parent is expanded (to draw boundary later)
-			if (dataNode.parentId != -1 && layoutEngine->IsExpanded(dataNode.parentId)) {
+			if (dataNode->parentId != -1 && layoutEngine->IsExpanded(dataNode->parentId)) {
 				// Check if we've already added this parent
-				if (std::find(expandedParentIds.begin(), expandedParentIds.end(), dataNode.parentId) == expandedParentIds.end()) {
-					expandedParentIds.push_back(dataNode.parentId);
+				if (std::find(expandedParentIds.begin(), expandedParentIds.end(), dataNode->parentId) == expandedParentIds.end()) {
+					expandedParentIds.push_back(dataNode->parentId);
 				}
 			}
 

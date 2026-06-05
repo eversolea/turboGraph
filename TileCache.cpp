@@ -58,7 +58,15 @@ void TileCache::AllocateTile(Tile* tile) {
     // Check FBO status
     GLenum status = glCheckFramebufferStatus_(GL_FRAMEBUFFER);
     if (status != GL_FRAMEBUFFER_COMPLETE) {
-        printf("ERROR: Tile FBO incomplete! Status: 0x%X\n", status);
+        printf("ERROR: Tile FBO incomplete! Status: 0x%X (likely GPU out of memory)\n", status);
+
+        // Clean up failed resources
+        glBindFramebuffer_(GL_FRAMEBUFFER, 0);
+        glDeleteFramebuffers_(1, &tile->fbo);
+        glDeleteTextures(1, &tile->texture);
+        tile->fbo = 0;
+        tile->texture = 0;
+        return;  // Don't mark as allocated!
     }
 
     glBindFramebuffer_(GL_FRAMEBUFFER, 0);

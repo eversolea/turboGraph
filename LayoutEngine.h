@@ -44,7 +44,7 @@ public:
     void ExpandNode(int nodeId);
     void CollapseNode(int nodeId);
     bool IsExpanded(int nodeId) const;
-    std::vector<GraphData::Node> GetActiveNodes(const GraphData::DataModel& model) const;
+    std::vector<const GraphData::Node*> GetActiveNodes(const GraphData::DataModel& model) const;
     bool IsNodeActive(int nodeId, const GraphData::DataModel& model) const;
 
     // Position queries

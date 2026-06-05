@@ -47,7 +47,7 @@ void LayoutEngine::ComputeLayout(const GraphData::DataModel& model) {
     nodeSizes_.clear();
 
     // Only layout ACTIVE nodes (root + expanded children)
-    std::vector<GraphData::Node> activeNodes = GetActiveNodes(model);
+    std::vector<const GraphData::Node*> activeNodes = GetActiveNodes(model);
 
     // Add padding around the entire layout
     float layoutPadding = 100.0f;
@@ -59,9 +59,9 @@ void LayoutEngine::ComputeLayout(const GraphData::DataModel& model) {
     std::vector<float> columnMaxWidths(nodesPerRow_, 0.0f);
 
     for (size_t i = 0; i < activeNodes.size(); i++) {
-        const auto& node = activeNodes[i];
-        float nodeWidth = CalculateNodeWidth(node);
-        nodeSizes_[node.id] = ImVec2(nodeWidth, nodeHeight_);
+        const GraphData::Node* node = activeNodes[i];  // Now a pointer!
+        float nodeWidth = CalculateNodeWidth(*node);
+        nodeSizes_[node->id] = ImVec2(nodeWidth, nodeHeight_);
 
         // Track max width per column
         int col = i % nodesPerRow_;
@@ -84,7 +84,7 @@ void LayoutEngine::ComputeLayout(const GraphData::DataModel& model) {
         pos.x = columnXPositions[col];
         pos.y = layoutPadding + row * (nodeHeight_ + verticalSpacing_);
 
-        nodePositions_[activeNodes[i].id] = pos;
+        nodePositions_[activeNodes[i]->id] = pos;
     }
 
     auto end = std::chrono::high_resolution_clock::now();
@@ -92,8 +92,8 @@ void LayoutEngine::ComputeLayout(const GraphData::DataModel& model) {
 
     printf("LayoutEngine: Computed layout for %zu active nodes in %lld ms\n",
            activeNodes.size(), duration.count());
-
 }
+
 
 void LayoutEngine::ComputeLayoutLayered(const GraphData::DataModel& model) {
     auto start = std::chrono::high_resolution_clock::now();
@@ -102,29 +102,31 @@ void LayoutEngine::ComputeLayoutLayered(const GraphData::DataModel& model) {
     nodeSizes_.clear();
 
     // Only layout ACTIVE nodes (root + expanded children)
-    std::vector<GraphData::Node> activeNodes = GetActiveNodes(model);
+    std::vector<const GraphData::Node*> activeNodes = GetActiveNodes(model);
 
     if (activeNodes.empty()) {
         printf("LayoutEngine: No active nodes to layout\n");
         return;
     }
 
+#if debug
     printf("\n=== ComputeLayoutLayered Debug ===\n");
     printf("Active nodes (%zu total):\n", activeNodes.size());
-    for (const auto& node : activeNodes) {
+    for (const GraphData::Node* node : activeNodes) {
         printf("  Node %d: '%s' (parent=%d, expandable=%d)\n",
-               node.id, node.name.c_str(), node.parentId, node.isExpandable);
+               node->id, node->name.c_str(), node->parentId, node->isExpandable);
     }
+#endif debug
 
     // Build adjacency lists for active nodes only
     std::map<int, std::vector<int>> outgoing;  // nodeId -> [target nodeIds]
     std::map<int, std::vector<int>> incoming;  // nodeId -> [source nodeIds]
     std::map<int, const GraphData::Node*> nodeById;
 
-    for (const auto& node : activeNodes) {
-        nodeById[node.id] = &node;
-        outgoing[node.id] = {};
-        incoming[node.id] = {};
+    for (const GraphData::Node* node : activeNodes) {
+        nodeById[node->id] = node;
+        outgoing[node->id] = {};
+        incoming[node->id] = {};
     }
 
     // Build edge lists with connection substitution for expanded nodes
@@ -133,6 +135,8 @@ void LayoutEngine::ComputeLayoutLayered(const GraphData::DataModel& model) {
     int substitutedCount = 0;
 
     for (const auto& conn : model.GetConnections()) {
+        //Actual_ are the real node data to use after substitution, vs conn.sourceNodeId
+        // (which might be an expanded/inactive node)
         int actualSrcNodeId = conn.sourceNodeId;
         int actualSrcPort = conn.sourcePortIndex;
         int actualDstNodeId = conn.targetNodeId;
@@ -142,7 +146,7 @@ void LayoutEngine::ComputeLayoutLayered(const GraphData::DataModel& model) {
         bool dstSubstituted = false;
 
         // Substitute source if it's expanded (not in active nodes)
-        // Must do this because the expanded node disspaears and is replaced by the subgraph it represents
+        // Must do this because the expanded node dissapears and is replaced by the subgraph it represents
         if (nodeById.count(conn.sourceNodeId) == 0) {
             // Source node is not active (likely expanded) - find child that provides this output
             const GraphData::Node* child = model.FindChildProvidingOutputPort(
@@ -179,6 +183,7 @@ void LayoutEngine::ComputeLayoutLayered(const GraphData::DataModel& model) {
             const GraphData::Node* srcNode = nodeById[actualSrcNodeId];
             const GraphData::Node* dstNode = nodeById[actualDstNodeId];
 
+#if debug
             if (srcSubstituted || dstSubstituted) {
                 printf("  [SUBSTITUTED] ");
                 substitutedCount++;
@@ -197,6 +202,7 @@ void LayoutEngine::ComputeLayoutLayered(const GraphData::DataModel& model) {
                 printf(" [dst: %d->%d]", conn.targetNodeId, actualDstNodeId);
             }
             printf("\n");
+#endif
 
             outgoing[actualSrcNodeId].push_back(actualDstNodeId);
             incoming[actualDstNodeId].push_back(actualSrcNodeId);
@@ -212,20 +218,20 @@ void LayoutEngine::ComputeLayoutLayered(const GraphData::DataModel& model) {
 
     // Calculate in-degrees
     printf("In-degrees:\n");
-    for (const auto& node : activeNodes) {
-        inDegree[node.id] = incoming[node.id].size();
+    for (const GraphData::Node* node : activeNodes) {
+        inDegree[node->id] = incoming[node->id].size();
         printf("  Node %d (%s): in-degree=%d\n",
-               node.id, node.name.c_str(), inDegree[node.id]);
+               node->id, node->name.c_str(), inDegree[node->id]);
     }
 
     // BFS-based topological sort with layer assignment
     std::queue<int> queue;
     printf("\nStarting nodes (in-degree = 0):\n");
-    for (const auto& node : activeNodes) {
-        if (inDegree[node.id] == 0) {
-            queue.push(node.id);
-            nodeLayers[node.id] = 0;  // Start at layer 0
-            printf("  Node %d (%s) -> Layer 0\n", node.id, node.name.c_str());
+    for (const GraphData::Node* node : activeNodes) {
+        if (inDegree[node->id] == 0) {
+            queue.push(node->id);
+            nodeLayers[node->id] = 0;  // Start at layer 0
+            printf("  Node %d (%s) -> Layer 0\n", node->id, node->name.c_str());
         }
     }
 
@@ -259,26 +265,26 @@ void LayoutEngine::ComputeLayoutLayered(const GraphData::DataModel& model) {
 
     // Handle cycles (nodes not yet assigned)
     printf("\nChecking for cycles:\n");
-    for (const auto& node : activeNodes) {
-        if (nodeLayers.count(node.id) == 0) {
-            nodeLayers[node.id] = maxLayer + 1;
+    for (const GraphData::Node* node : activeNodes) {
+        if (nodeLayers.count(node->id) == 0) {
+            nodeLayers[node->id] = maxLayer + 1;
             printf("  Node %d (%s) has cycle, placing at layer %d\n",
-                   node.id, node.name.c_str(), maxLayer + 1);
+                   node->id, node->name.c_str(), maxLayer + 1);
         }
     }
 
     printf("\nFinal layer assignments:\n");
-    for (const auto& node : activeNodes) {
+    for (const GraphData::Node* node : activeNodes) {
         printf("  Layer %d: Node %d (%s, parent=%d)\n",
-               nodeLayers[node.id], node.id, node.name.c_str(), node.parentId);
+               nodeLayers[node->id], node->id, node->name.c_str(), node->parentId);
     }
 
     // Phase 2: Organize nodes by layer
     printf("\nPhase 2: Organizing nodes by layer\n");
     std::vector<std::vector<int>> layers(maxLayer + 2);  // Extra layer for cycles
-    for (const auto& node : activeNodes) {
-        int layer = nodeLayers[node.id];
-        layers[layer].push_back(node.id);
+    for (const GraphData::Node* node : activeNodes) {
+        int layer = nodeLayers[node->id];
+        layers[layer].push_back(node->id);
     }
 
     // Print layer organization
@@ -412,8 +418,8 @@ bool LayoutEngine::IsExpanded(int nodeId) const {
     return expandedNodes_.count(nodeId) > 0;
 }
 
-std::vector<GraphData::Node> LayoutEngine::GetActiveNodes(const GraphData::DataModel& model) const {
-    std::vector<GraphData::Node> activeNodes;
+std::vector<const GraphData::Node*> LayoutEngine::GetActiveNodes(const GraphData::DataModel& model) const {
+    std::vector<const GraphData::Node*> activeNodes;
 
     // Helper lambda for recursive traversal
     std::function<void(int)> addNodeAndChildren = [&](int nodeId) {
@@ -427,7 +433,7 @@ std::vector<GraphData::Node> LayoutEngine::GetActiveNodes(const GraphData::DataM
             }
         } else {
             // Not expanded (or not expandable): add this node
-            activeNodes.push_back(*node);
+            activeNodes.push_back(node);  // Store pointer, not copy!
         }
     };
 
