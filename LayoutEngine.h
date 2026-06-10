@@ -61,6 +61,6 @@ public:
     void Clear();
 
     // Configuration (for grid layout)
-    void SetGridParameters(float nodeW, float nodeH, float hSpacing, float vSpacing, int perRow);
+    void SetGridParameters(float nodeW, float nodeH, float hSpacing, float vSpacing);
     void SetNodesPerRow(int perRow) { nodesPerRow_ = perRow; }
 };

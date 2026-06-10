@@ -571,10 +571,9 @@ std::vector<ImRect> LayoutEngine::GetChangedRegions(const std::map<int, ImVec2>&
     return regions;
 }
 
-void LayoutEngine::SetGridParameters(float nodeW, float nodeH, float hSpacing, float vSpacing, int perRow) {
+void LayoutEngine::SetGridParameters(float nodeW, float nodeH, float hSpacing, float vSpacing) {
     nodeWidth_ = nodeW;
     nodeHeight_ = nodeH;
     horizontalSpacing_ = hSpacing;
     verticalSpacing_ = vSpacing;
-    nodesPerRow_ = perRow;
 }

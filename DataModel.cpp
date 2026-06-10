@@ -3,7 +3,7 @@
 
 namespace GraphData {
 
-void DataModel::CreateNodesGrid(int nodeCount, int nodesPerRow) {
+void DataModel::CreateNodesGrid(int nodeCount) {
     Clear();
 
     // Generate nodes

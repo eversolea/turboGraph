@@ -5,13 +5,25 @@
 #include <algorithm>
 #include <stdio.h>
 
+//For GetProcessMemoryInfo so we can watch our RAM usage and limit allocation if too high
+#ifdef _WIN32
+#include <windows.h>
+#include <psapi.h>
+#pragma comment(lib, "psapi.lib")
+#endif
+
 #ifndef GL_FRAMEBUFFER
 #define GL_FRAMEBUFFER 0x8D40
 #define GL_COLOR_ATTACHMENT0 0x8CE0
 #endif
 
+int TileCache::MAX_CACHED_TILES = 100;
+
 TileCache::TileCache()
-    : glGenFramebuffers_(nullptr)
+    : safeTileLimit_(MAX_CACHED_TILES)  // Default to MAX_CACHED_TILES if not set
+    , maxOurProcessGB_(0.0f)  // Set via SetMemoryLimits()
+    , totalSystemRAM_GB_(0.0f)
+    , glGenFramebuffers_(nullptr)
     , glBindFramebuffer_(nullptr)
     , glFramebufferTexture2D_(nullptr)
     , glCheckFramebufferStatus_(nullptr)
@@ -101,6 +113,8 @@ Tile* TileCache::GetTile(int tileX, int tileY) {
     Tile* tile = &tiles_[key];
 
     // Lazy allocation: allocate GL resources on first access
+    // Note: Memory limits enforced by periodic check in main loop (every second)
+    // Periodic check evicts tiles proactively to stay under budget
     if (!tile->isAllocated) {
         AllocateTile(tile);
     }
@@ -161,11 +175,24 @@ std::vector<Tile*> TileCache::GetVisibleTiles(ImVec2 cameraOffset, float cameraZ
     int maxTileX = (int)(visibleWorldMax.x / TILE_SIZE);
     int maxTileY = (int)(visibleWorldMax.y / TILE_SIZE);
 
-    // Get all visible tiles and mark them as visible
+    // Get all visible tiles (create metadata but DON'T allocate GL resources)
+    // Allocation happens on-demand during rendering (when nodesDirty=true)
     for (int ty = minTileY; ty <= maxTileY; ty++) {
         for (int tx = minTileX; tx <= maxTileX; tx++) {
-            Tile* tile = GetTile(tx, ty);
-            tile->isVisible_ = true;  // Protect from eviction
+            auto key = std::make_pair(tx, ty);
+
+            // Create tile metadata if it doesn't exist (but don't allocate GL resources)
+            if (tiles_.find(key) == tiles_.end()) {
+                Tile& newTile = tiles_[key];
+                newTile.worldBounds = ImRect(
+                    ImVec2(tx * TILE_SIZE, ty * TILE_SIZE),
+                    ImVec2((tx + 1) * TILE_SIZE, (ty + 1) * TILE_SIZE)
+                );
+                // Note: isAllocated=false by default, so no GL allocation yet
+            }
+
+            Tile* tile = &tiles_[key];
+            tile->isVisible_ = true;  // Protect from eviction (if allocated)
             visibleTiles.push_back(tile);
         }
     }
@@ -214,4 +241,18 @@ int TileCache::GetAllocatedTileCount() const {
         }
     }
     return count;
+}
+
+void TileCache::SetMemoryLimits(float maxOurProcessGB, float totalSystemRAM_GB) {
+    maxOurProcessGB_ = maxOurProcessGB;
+    totalSystemRAM_GB_ = totalSystemRAM_GB;
+
+    // Also set safeTileLimit as fallback (for non-Windows or if checks fail)
+    safeTileLimit_ = (int)(maxOurProcessGB / (268.0f / 1024.0f));
+
+    printf("TileCache: Memory limits configured\n");
+    printf("  Process budget: %.2f GB (%.1f GB from RAM limit)\n",
+           maxOurProcessGB_, totalSystemRAM_GB_ - maxOurProcessGB_);
+    printf("  System total RAM: %.1f GB\n", totalSystemRAM_GB_);
+    printf("  Estimated max tiles: ~%d tiles\n", safeTileLimit_);
 }

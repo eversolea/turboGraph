@@ -24,7 +24,7 @@ struct Tile {
 class TileCache {
 public:
     static const int TILE_SIZE = 8192;  // Fixed tile dimensions (8192x8192 = 256MB per tile)
-    static const int MAX_CACHED_TILES = 66;  // Fewer tiles needed due to larger size  
+    static int MAX_CACHED_TILES;  // Dynamic limit based on RAM (set at startup)  
 
     TileCache();
     ~TileCache();
@@ -51,15 +51,24 @@ public:
     // Get total number of allocated tiles
     int GetAllocatedTileCount() const;
 
-private:
-    // Allocate GL resources for a tile
+    // Set memory limits for runtime checks
+    void SetMemoryLimits(float maxOurProcessGB, float totalSystemRAM_GB);
+
+    // Allocate GL resources for a tile (public so rendering loop can call it)
     void AllocateTile(Tile* tile);
+
+private:
 
     // Free GL resources for a tile
     void FreeTile(Tile* tile);
 
     // Sparse tile storage: only allocate tiles that contain nodes
     std::map<std::pair<int,int>, Tile> tiles_;
+
+    // Memory limits for runtime safety checks
+    int safeTileLimit_;           // Estimated max tiles (fallback for non-Windows)
+    float maxOurProcessGB_;       // Our process memory budget (Check 1)
+    float totalSystemRAM_GB_;     // System total RAM (for Check 2)
 
     // OpenGL function pointers (loaded from SDL)
     typedef void (*PFNGLGENFRAMEBUFFERSPROC)(GLsizei, GLuint*);

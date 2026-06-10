@@ -81,8 +81,8 @@ private:
 public:
     DataModel() : nextNodeId_(0) {}
 
-    // Simulated backend data generation (replaces CreateNodesGrid)
-    void CreateNodesGrid(int nodeCount, int nodesPerRow);
+    // Simulated backend data generation
+    void CreateNodesGrid(int nodeCount);
 
     // Node management
     int AddNode(const Node& node);
