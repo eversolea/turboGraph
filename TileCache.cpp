@@ -207,8 +207,6 @@ void TileCache::EvictLRU() {
 
     // Evict multiple tiles until we're under the limit
     int tilesToEvict = allocatedCount - MAX_CACHED_TILES;
-    //printf("Memory limit exceeded: %d/%d tiles allocated, evicting %d tiles\n",
-    //       allocatedCount, MAX_CACHED_TILES, tilesToEvict);
 
     for (int i = 0; i < tilesToEvict; ++i) {
         // Find least recently used tile
@@ -251,8 +249,5 @@ void TileCache::SetMemoryLimits(float maxOurProcessGB, float totalSystemRAM_GB) 
     safeTileLimit_ = (int)(maxOurProcessGB / (268.0f / 1024.0f));
 
     printf("TileCache: Memory limits configured\n");
-    printf("  Process budget: %.2f GB (%.1f GB from RAM limit)\n",
-           maxOurProcessGB_, totalSystemRAM_GB_ - maxOurProcessGB_);
-    printf("  System total RAM: %.1f GB\n", totalSystemRAM_GB_);
     printf("  Estimated max tiles: ~%d tiles\n", safeTileLimit_);
 }

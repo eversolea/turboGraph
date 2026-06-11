@@ -439,7 +439,7 @@ namespace ImGui
 		//	node->DrawNode(draw_list, offset, scale_);
 		//}
 
-#if debug
+#ifndef NDEBUG
 		if (use_culling && nodes_culled > 0)
 		{
 			// Debug: print culling stats (only first time to avoid spam)

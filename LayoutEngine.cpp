@@ -33,9 +33,6 @@ static float CalculateNodeWidth(const GraphData::Node& node, float minWidth = 15
 
     float calculatedWidth = textSize.x + padding + iconSpace;
 
-    printf("  CalculateNodeWidth('%s'): textWidth=%.1f, padding=%.1f, icon=%.1f -> total=%.1f\n",
-           node.name.c_str(), textSize.x, padding, iconSpace, calculatedWidth);
-
     // Ensure minimum width
     return std::max(minWidth, calculatedWidth);
 }
@@ -109,14 +106,14 @@ void LayoutEngine::ComputeLayoutLayered(const GraphData::DataModel& model) {
         return;
     }
 
-#if debug
+#ifndef NDEBUG
     printf("\n=== ComputeLayoutLayered Debug ===\n");
     printf("Active nodes (%zu total):\n", activeNodes.size());
     for (const GraphData::Node* node : activeNodes) {
         printf("  Node %d: '%s' (parent=%d, expandable=%d)\n",
                node->id, node->name.c_str(), node->parentId, node->isExpandable);
     }
-#endif debug
+#endif
 
     // Build adjacency lists for active nodes only
     std::map<int, std::vector<int>> outgoing;  // nodeId -> [target nodeIds]
@@ -183,7 +180,7 @@ void LayoutEngine::ComputeLayoutLayered(const GraphData::DataModel& model) {
             const GraphData::Node* srcNode = nodeById[actualSrcNodeId];
             const GraphData::Node* dstNode = nodeById[actualDstNodeId];
 
-#if debug
+#ifndef NDEBUG
             if (srcSubstituted || dstSubstituted) {
                 printf("  [SUBSTITUTED] ");
                 substitutedCount++;

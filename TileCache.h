@@ -1,6 +1,7 @@
 #pragma once
 
 #define IMGUI_DEFINE_MATH_OPERATORS
+#define debug 1  // Enable debug features
 #include <SDL_opengl.h>
 #include <imgui.h>
 #include <imgui_internal.h>

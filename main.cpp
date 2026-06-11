@@ -1,8 +1,6 @@
 
-//CURRENT ISSUES:
-//Tiles are made for nodes, but not edges. If edges are present, the tile should be drawn as well.
-
 #define IMGUI_DEFINE_MATH_OPERATORS
+#define debug 1  // Enable debug features
 
 #include <imgui.h>
 #include <imgui_impl_sdl2.h>
@@ -81,7 +79,7 @@ float GetUsedPhysicalRAM_GB() {
 
 //Memory Enforcer
 // Returns true if memory is within safe limits, false if critically high
-// STRATEGY: Check total system RAM usage (all processes) and keep 3GB free
+// STRATEGY: Check total system RAM usage (all processes) and keep safetyMarginGB free
 bool EnforceMemoryLimits(TileCache& tileCache, float totalSystemRAM_GB, float safetyMarginGB, bool forceCheck = false) {
 #ifdef _WIN32
     static float lastCheck = 0.0f;
@@ -105,16 +103,22 @@ bool EnforceMemoryLimits(TileCache& tileCache, float totalSystemRAM_GB, float sa
         ourProcessGB = pmc.WorkingSetSize / (1024.0f * 1024.0f * 1024.0f);
     }
 
-    // Warning at 5GB free - cap MAX_CACHED_TILES and start evicting
-    if (freeSystemRAM_GB < safetyMarginGB + 2.0f) {  // 2GB buffer above safety margin
+    // Two-phase memory pressure response:
+    // Phase 1: Cap allocation at current level (first warning)
+    // Phase 2: Gradual eviction if pressure continues (silent, 1 tile per check)
+    if (freeSystemRAM_GB < safetyMarginGB) { 
         int currentAllocated = tileCache.GetAllocatedTileCount();
+
         if (currentAllocated == TileCache::MAX_CACHED_TILES)
         {
-            //If we reach here, its likely after MAX_CACHED_TILES (defaults to >100) is set to the currentAllocated. So this will happen after initial tileRender.
+            // Phase 2: Already capped, now gradually evict (happens after Phase 1)
+            // Decrement limit by 1 to trigger EvictLRU() to free 1 tile
+            // Silent to avoid log spam on sustained pressure
             TileCache::MAX_CACHED_TILES -= 1;
         }
         else if (currentAllocated < TileCache::MAX_CACHED_TILES)
         {
+            // Phase 1: First detection of memory pressure - freeze allocation at current level
             printf("\n*** WARNING: Only %.1f GB free RAM (target: %.1f GB free) ***\n",
                 freeSystemRAM_GB, safetyMarginGB);
             printf("    System total: %.1f GB, Used: %.1f GB (our process: %.1f GB)\n",
@@ -122,10 +126,13 @@ bool EnforceMemoryLimits(TileCache& tileCache, float totalSystemRAM_GB, float sa
             printf("    Capping MAX_CACHED_TILES at %d (was %d)\n",
                 currentAllocated, TileCache::MAX_CACHED_TILES);
             TileCache::MAX_CACHED_TILES = currentAllocated;
-            printf("    Evicting old tiles...\n");
+            printf("    Further memory pressure will trigger gradual eviction\n");
         }
+        // Note: If currentAllocated > MAX_CACHED_TILES, we do nothing. 
+        //    EvictLRU should bring currentAllocated down to MAX_CACHED_TILES
 
-        return false; //high memory
+
+        return false;  // Memory pressure detected
     }
 
     return true;  // Memory OK
@@ -168,7 +175,7 @@ float GetGPU_VRAM_GB() {
 
 // Safety check: Warn if tile count will likely exceed available memory
 // Always returns success - actual enforcement happens at runtime in GetTile()
-int CheckTileSafety(int width, int height, const char* context = "layout") {
+int CheckTileSafety(int width, int height, const char* context = "layout", static const float SAFETY_MARGIN_GB = 2.0) {
     static float systemRAM_GB = GetSystemRAM_GB();
     static float gpuVRAM_GB = GetGPU_VRAM_GB();
     static bool firstRun = true;
@@ -180,15 +187,15 @@ int CheckTileSafety(int width, int height, const char* context = "layout") {
         printf("System RAM: %.1f GB total\n", systemRAM_GB);
         printf("GPU VRAM: %.1f GB %s\n", gpuVRAM_GB,
                (gpuVRAM_GB == 4.0f || gpuVRAM_GB == 12.0f) ? "(estimated)" : "(detected)");
-        printf("Note: Tile allocation enforced at runtime (stops when < 2.5GB RAM free)\n");
+        printf("Note: Tile allocation enforced at runtime (stops when < %.1f GB RAM free)\n", SAFETY_MARGIN_GB);
         printf("=============================\n\n");
     }
 
     // Calculate tile memory: TILE_SIZE^2 pixels × 4 bytes (RGBA)
     const float TILE_SIZE_GB = (TileCache::TILE_SIZE * TileCache::TILE_SIZE * 4.0f) / (1024.0f * 1024.0f * 1024.0f);
 
-    int tilesX = (width + TileCache::TILE_SIZE - 1) / TileCache::TILE_SIZE;
-    int tilesY = (height + TileCache::TILE_SIZE - 1) / TileCache::TILE_SIZE;
+    int tilesX = width / TileCache::TILE_SIZE;
+    int tilesY = height / TileCache::TILE_SIZE;
     int totalTiles = tilesX * tilesY;
     float estimatedMem_GB = totalTiles * TILE_SIZE_GB;
 
@@ -196,17 +203,16 @@ int CheckTileSafety(int width, int height, const char* context = "layout") {
     float totalSystemRAM_GB = GetSystemRAM_GB();
     float usedSystemRAM_GB = GetUsedPhysicalRAM_GB();
     float freeSystemRAM_GB = totalSystemRAM_GB - usedSystemRAM_GB;
-    const float SAFETY_MARGIN_GB = 3.0f;
     float usableRAM_GB = freeSystemRAM_GB - SAFETY_MARGIN_GB;
 
     // Calculate approximate max tiles (VRAM fills first, then RAM)
     int maxVRAMTiles = (int)(gpuVRAM_GB / TILE_SIZE_GB);
     int maxRAMTiles = usableRAM_GB > 0 ? (int)(usableRAM_GB / TILE_SIZE_GB) : 0;
     int estimatedMaxTiles = maxVRAMTiles + maxRAMTiles;
-
+     
     printf("\n=== TILE SAFETY CHECK (%s) ===\n", context);
-    printf("World size: %d × %d pixels\n", width, height);
-    printf("Tile grid: %d × %d = %d tiles (%.1f GB)\n", tilesX, tilesY, totalTiles, estimatedMem_GB);
+    printf("World size: %i × %i pixels\n", width, height);
+    printf("Tile grid: %i × %i = %d tiles (%.1f GB)\n", tilesX, tilesY, totalTiles, estimatedMem_GB);
     printf("System RAM: %.1f GB total, %.1f GB used, %.1f GB free\n",
            totalSystemRAM_GB, usedSystemRAM_GB, freeSystemRAM_GB);
     printf("Usable for tiles: %.1f GB (free - %.1f GB safety margin)\n",
@@ -218,30 +224,13 @@ int CheckTileSafety(int width, int height, const char* context = "layout") {
         printf("\n*** WARNING: Tile rendering will not complete - will run out of memory ***\n");
         printf("    Layout needs %d tiles, but only ~%d tiles can fit in memory\n",
                totalTiles, estimatedMaxTiles);
-        printf("    Periodic memory monitor will stop allocation when budget exceeded\n");
-        printf("    Suggestions:\n");
-        printf("      1. Reduce node count\n");
-        printf("      2. Reduce nodeHeight/nodeWidth in SetGridParameters\n");
-        printf("      3. Increase nodesPerRow for a wider, shorter layout\n\n");
-    } else {
-        printf("✓ Layout should fit in memory (%d tiles needed, ~%d tiles available)\n",
-               totalTiles, estimatedMaxTiles);
-        printf("  Note: Actual tiles allocated may be lower due to overhead (ImGui, caches, etc.)\n");
-        printf("  Periodic memory monitor enforces limits during runtime\n");
+        printf("    You will still be able to navigate the graph, but some tiles will not display.");
     }
 
     // Always return estimated max - runtime check will enforce the real limit
     return estimatedMaxTiles;
 }
 
-
-// OLD IMPLEMENTATION (kept for reference, now commented out)
-/*
-void CreateNodesGrid(ImGui::GraphView& graphView, int n, int rowLength = 10)
-{
-    // ... old code ...
-}
-*/
 
 int main(int, char**)
 {
@@ -340,6 +329,7 @@ int main(int, char**)
     bool needsRender = true;  // Force initial render
     bool isInteracting = false;  // Track if user is actively interacting
     std::vector<float> extent;
+    static const float SAFETY_MARGIN_GB = 2.0f;
 
     while (!done)
     {
@@ -383,7 +373,7 @@ int main(int, char**)
 
             // Step 1: Create data model (simulated backend)
             dataModel = new GraphData::DataModel();
-            dataModel->CreateNodesGrid(300000);  // 1000 nodes, 33 per row
+            dataModel->CreateNodesGrid(200000);  // 1000 nodes, 33 per row
             //dataModel->CreateTestHierarchy();  // Simple test: 3 roots + 4 children
             //dataModel->CreateLargeTestHierarchy();  // Larger test: 11 roots + 8 children
 
@@ -412,15 +402,10 @@ int main(int, char**)
 
             // SAFETY CHECK: Warn if layout will exceed memory (non-blocking)
             // Actual enforcement happens at runtime in GetTile()
-            int estimatedMaxTiles = CheckTileSafety(width, height, "initial setup");
+            int estimatedMaxTiles = CheckTileSafety(width, height, "initial setup", SAFETY_MARGIN_GB);
 
             // Calculate memory budget for our process
             float totalSystemRAM_GB = GetSystemRAM_GB();
-            const float SAFETY_MARGIN_GB = 3.0f;  // Leave exactly 3GB free
-
-            // Simple and hardware-independent: Use total RAM minus 3GB safety
-            // This automatically accounts for overhead (ImGui, caches, fragmentation)
-            float maxOurProcessGB = totalSystemRAM_GB - SAFETY_MARGIN_GB;
 
             // Get baseline memory for informational purposes
 #ifdef _WIN32
@@ -435,15 +420,16 @@ int main(int, char**)
 
             printf("\n=== MEMORY BUDGET CALCULATION ===\n");
             printf("System total RAM: %.1f GB\n", totalSystemRAM_GB);
-            printf("Safety margin: %.1f GB (for OS, RDP, other apps)\n", SAFETY_MARGIN_GB);
-            printf("Our process budget: %.2f GB (total - safety)\n", maxOurProcessGB);
+            printf("Our process budget: %.2f GB (total - safety)\n", totalSystemRAM_GB - SAFETY_MARGIN_GB);
             printf("Current baseline (before tiles): %.2f GB\n", baselineMemoryGB);
-            printf("Budget remaining for tiles + overhead: %.2f GB\n", maxOurProcessGB - baselineMemoryGB);
+            printf("Budget remaining for tiles + overhead: %.2f GB\n", totalSystemRAM_GB - baselineMemoryGB - SAFETY_MARGIN_GB);
             printf("Note: Overhead (ImGui, caches) will consume part of budget\n");
-            printf("=================================\n\n");
+            
 
             // Set memory limits on TileCache (runtime checks enforce these)
-            tileCache.SetMemoryLimits(maxOurProcessGB, totalSystemRAM_GB);
+            tileCache.SetMemoryLimits(totalSystemRAM_GB - SAFETY_MARGIN_GB, totalSystemRAM_GB);
+
+            printf("=================================\n\n");
 
             // Set initial camera zoom to fit all nodes
             //   Using window size since GetContentRegionAvail() isn't reliable during setup
@@ -452,7 +438,7 @@ int main(int, char**)
             float minZoomY = ((float)window_height * 0.9f) / (float)height;
             minZoom = ImMin(minZoomX, minZoomY);
             cameraZoom = minZoom;
-#if debug
+#ifndef NDEBUG
             printf("Window size: %dx%d, World size: %dx%d\n", window_width, window_height, width, height);
             printf("World size from LayoutEngine: %dx%d\n", width, height);
             printf("LayoutEngine bounds: Min(%.1f, %.1f) Max(%.1f, %.1f)\n",
@@ -470,14 +456,13 @@ int main(int, char**)
 
         // Periodic memory monitoring (calls EnforceMemoryLimits which checks every 0.5s)
         static float totalSystemRAM_GB_cached = GetSystemRAM_GB();
-        static const float SAFETY_MARGIN_GB = 3.0f;
         EnforceMemoryLimits(tileCache, totalSystemRAM_GB_cached, SAFETY_MARGIN_GB);
 
         // Calculate visible tiles based on camera (using previous frame's Node Editor size)
         ImVec2 worldSize = ImVec2((float)width, (float)height);
         std::vector<Tile*> visibleTiles = tileCache.GetVisibleTiles(cameraOffset, cameraZoom, nodeEditorSize, worldSize);
 
-#if debug
+#ifndef NDEBUG
         // Debug: Print visible tiles and camera state during interaction
         static int lastVisibleCount = -1;
         static float lastZoom = -1.0f;
@@ -505,21 +490,21 @@ int main(int, char**)
         // Render dirty tiles
         if (anyTilesDirty) {
             ImVec4 bg = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
-            static float budgetLimit = GetSystemRAM_GB() - 3.0f;
 
             for (Tile* tile : visibleTiles) {
                 if (!tile->isDirty) continue;
 
-                // Hard limit: Don't allocate more than MAX_CACHED_TILES
+                // Hard limit: Stop allocation if at tile cache limit
                 int currentAllocated = tileCache.GetAllocatedTileCount();
                 if (currentAllocated >= TileCache::MAX_CACHED_TILES) {
-                    printf("INFO: Reached MAX_CACHED_TILES (%d), stopping allocation\n", TileCache::MAX_CACHED_TILES);
+                    printf("INFO: Reached MAX_CACHED_TILES (%d), stopping tile allocation\n",
+                           TileCache::MAX_CACHED_TILES);
                     break;
                 }
 
-                // Check memory BEFORE each allocation (forces check, bypasses 0.5s timer)
+                // Check memory BEFORE each allocation (force check, bypass 0.5s throttle)
                 if (!EnforceMemoryLimits(tileCache, totalSystemRAM_GB_cached, SAFETY_MARGIN_GB, true)) {
-                    printf("CRITICAL: Stopping tile allocation due to low RAM\n");
+                    printf("CRITICAL: Low RAM detected, stopping tile allocation\n");
                     break;
                 }
 
@@ -573,13 +558,12 @@ int main(int, char**)
                 tile->isDirty = false;
             }
 
-            printf("Rendered %d tiles (%d allocated total)\n",
+            printf("Rendered %d dirty tiles (%d total allocated)\n",
                    (int)visibleTiles.size(), tileCache.GetAllocatedTileCount());
 
-            // CRITICAL: Check memory immediately after rendering all tiles
-            // RAM can spike after tile completion due to ImGui overhead accumulation
-            printf("Checking memory after tile rendering...\n");
-            EnforceMemoryLimits(tileCache, totalSystemRAM_GB_cached, SAFETY_MARGIN_GB);
+            // Post-render memory check: RAM can spike after batch allocation
+            // Force check to detect if we need to start evicting next frame
+            EnforceMemoryLimits(tileCache, totalSystemRAM_GB_cached, SAFETY_MARGIN_GB, true);
 
             nodesDirty = false;
         }
@@ -873,12 +857,6 @@ int main(int, char**)
         ImGui::End();
 
         ImGui::Render();
-
-#if debug
-        // Debug: Check what DisplaySize was used for rendering
-        ImVec2 renderDisplaySize = ImGui::GetIO().DisplaySize;
-        printf("Rendering to FBO with DisplaySize: %.0f x %.0f (FBO actual: %d x %d)\n", renderDisplaySize.x, renderDisplaySize.y, width, height);
-#endif
 
         glViewport(0, 0, (int)io.DisplaySize.x, (int)io.DisplaySize.y);
         glClearColor(clear_color.x, clear_color.y, clear_color.z, clear_color.w);
