@@ -1,11 +1,10 @@
 
 #define IMGUI_DEFINE_MATH_OPERATORS
+#define debug 1  // Enable debug features
+
 #include <imgui.h>
 #include <imgui_impl_sdl2.h>
 #include <imgui_impl_opengl3.h>
-#include "nodes.h"
-#include "nodes.cpp"
-
 
 #include <iostream>
 #include <SDL.h>
@@ -15,80 +14,224 @@
 #include <SDL_opengl.h>
 #endif
 
+#ifndef GL_FRAMEBUFFER
+#define GL_FRAMEBUFFER 0x8D40
+#define GL_COLOR_ATTACHMENT0 0x8CE0
+#endif
+
 #include <stdio.h>
 #include <vector>
+#include <limits>
+#include <algorithm>
+#include "TileCache.h"
+#include "nodes.h" //Also includes DataMOdel.h and LayoutEngine.h
+
+#ifdef _WIN32
+#include <psapi.h>
+#pragma comment(lib, "psapi.lib")
+#endif
 
 
-void CreateNodesGrid(ImGui::ImGuiNodes& imguiNodes, int n, int rowLength = 10)
+
+// Calculate bounding box of all nodes
+ImVec2 CalculateNodesBounds(const ImGui::GraphView& graphView, ImVec2& outMin, ImVec2& outMax)
 {
-    // Clear existing nodes if needed
-    // imguiNodes.nodes_.clear();
+    outMin = ImVec2(std::numeric_limits<float>::max(), std::numeric_limits<float>::max());
+    outMax = ImVec2(std::numeric_limits<float>::lowest(), std::numeric_limits<float>::lowest());
 
-    for (int i = 0; i < n; ++i)
+    for (const std::pair<const int, ImGui::NodeView*> pair : graphView.nodeViewCache_)
     {
-        int row = i / rowLength;
-        int col = i % rowLength;
-
-        // Position nodes spaced by 200 units horizontally and 100 units vertically, adjusted by scale
-        ImVec2 position = ImVec2(col * 200.f, row * 100.f) / imguiNodes.scale_;
-
-        // Create node from description (assuming nodes_desc_[0] is the template)
-        ImGui::ImGuiNodesNode* node = imguiNodes.CreateNodeFromDesc(&imguiNodes.nodes_desc_[0], position);
-
-        // Link current node input 0 to previous node output 0 if not the first node
-        if (i > 0)
-        {
-
-            ImGui::ImGuiNodesNode* prevNode = imguiNodes.nodes_.back();
-            
-            ImGui::ImGuiNodesConnectionPair conn; // = ImGuiNodesConnectionPair();
-            conn.input = node->inputs_[0];
-            conn.output = prevNode->outputs_[0];
-            conn.input->connections_++;
-            conn.output->connections_++;
-            conn.state = ImGui::ImGuiNodesConnectionStateFlag_Default;
-            imguiNodes.nodes_connections_.push_back(conn);
-            imguiNodes.connection_lookup_[{conn.input, conn.output}] = &imguiNodes.nodes_connections_.back(); //connections Hashtable insert
-            ImGui::ImGuiNodesConnectionPair conn2; // = ImGuiNodesConnectionPair();
-            conn2.input = node->inputs_[1];
-            conn2.output = prevNode->outputs_[1];
-            conn2.input->connections_++;
-            conn2.output->connections_++;
-            conn2.state = ImGui::ImGuiNodesConnectionStateFlag_Default;
-            imguiNodes.nodes_connections_.push_back(conn2);
-            imguiNodes.connection_lookup_[{conn2.input, conn2.output}] = &imguiNodes.nodes_connections_.back();
-            ImGui::ImGuiNodesConnectionPair conn3; // = ImGuiNodesConnectionPair();
-            conn3.input = node->inputs_[2];
-            conn3.output = prevNode->outputs_[2];
-            conn3.input->connections_++;
-            conn3.output->connections_++;
-            conn3.state = ImGui::ImGuiNodesConnectionStateFlag_Default;
-            imguiNodes.nodes_connections_.push_back(conn3);
-            imguiNodes.connection_lookup_[{conn3.input, conn3.output}] = &imguiNodes.nodes_connections_.back();
-            ImGui::ImGuiNodesConnectionPair conn4; // = ImGuiNodesConnectionPair();
-            conn4.input = node->inputs_[3];
-            conn4.output = prevNode->outputs_[3];
-            conn4.input->connections_++;
-            conn4.output->connections_++;
-            conn4.state = ImGui::ImGuiNodesConnectionStateFlag_Default;
-            imguiNodes.nodes_connections_.push_back(conn4);
-            imguiNodes.connection_lookup_[{conn4.input, conn4.output}] = &imguiNodes.nodes_connections_.back();
-            ImGui::ImGuiNodesConnectionPair conn5; // = ImGuiNodesConnectionPair();
-            conn5.input = node->inputs_[4];
-            conn5.output = prevNode->outputs_[4];
-            conn5.input->connections_++;
-            conn5.output->connections_++;
-            conn5.state = ImGui::ImGuiNodesConnectionStateFlag_Default;
-            imguiNodes.nodes_connections_.push_back(conn5);
-            imguiNodes.connection_lookup_[{conn5.input, conn5.output}] = &imguiNodes.nodes_connections_.back();
-        }
-
-        imguiNodes.nodes_.push_back(node);
+        const ImGui::NodeView* node = pair.second;
+        outMin.x = ImMin(outMin.x, node->area_node_.Min.x);
+        outMin.y = ImMin(outMin.y, node->area_node_.Min.y);
+        outMax.x = ImMax(outMax.x, node->area_node_.Max.x);
+        outMax.y = ImMax(outMax.y, node->area_node_.Max.y);
     }
+
+    return ImVec2(outMax.x - outMin.x, outMax.y - outMin.y); // Return size
+}
+
+// Get system RAM in GB (total)
+float GetSystemRAM_GB() {
+#ifdef _WIN32
+    MEMORYSTATUSEX memInfo;
+    memInfo.dwLength = sizeof(MEMORYSTATUSEX);
+    GlobalMemoryStatusEx(&memInfo);
+    return (float)memInfo.ullTotalPhys / (1024.0f * 1024.0f * 1024.0f);
+#else
+    return 16.0f;  // Conservative default for Linux/Mac
+#endif
+}
+
+// Get total used physical RAM in GB (by all processes)
+float GetUsedPhysicalRAM_GB() {
+#ifdef _WIN32
+    MEMORYSTATUSEX memInfo;
+    memInfo.dwLength = sizeof(MEMORYSTATUSEX);
+    GlobalMemoryStatusEx(&memInfo);
+    // Total - Available = Used by all processes (no paging lies)
+    DWORDLONG usedBytes = memInfo.ullTotalPhys - memInfo.ullAvailPhys;
+    return (float)usedBytes / (1024.0f * 1024.0f * 1024.0f);
+#else
+    return 8.0f;  // Conservative default for Linux/Mac
+#endif
+}
+
+//Memory Enforcer
+// Returns true if memory is within safe limits, false if critically high
+// STRATEGY: Check total system RAM usage (all processes) and keep safetyMarginGB free
+bool EnforceMemoryLimits(TileCache& tileCache, float totalSystemRAM_GB, float safetyMarginGB, bool forceCheck = false) {
+#ifdef _WIN32
+    static float lastCheck = 0.0f;
+    float currentTime = ImGui::GetTime();
+
+    // Only do expensive check every 0.5 seconds (unless forced)
+    if (!forceCheck && currentTime - lastCheck < 0.5f) {
+        return true;  // Assume OK between checks
+    }
+
+    lastCheck = currentTime;
+
+    // Get total physical RAM used by all processes
+    float usedSystemRAM_GB = GetUsedPhysicalRAM_GB();
+    float freeSystemRAM_GB = totalSystemRAM_GB - usedSystemRAM_GB;
+
+    // Also get our process usage for informational purposes
+    PROCESS_MEMORY_COUNTERS_EX pmc;
+    float ourProcessGB = 0.0f;
+    if (GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&pmc, sizeof(pmc))) {
+        ourProcessGB = pmc.WorkingSetSize / (1024.0f * 1024.0f * 1024.0f);
+    }
+
+    // Two-phase memory pressure response:
+    // Phase 1: Cap allocation at current level (first warning)
+    // Phase 2: Gradual eviction if pressure continues (silent, 1 tile per check)
+    if (freeSystemRAM_GB < safetyMarginGB) { 
+        int currentAllocated = tileCache.GetAllocatedTileCount();
+
+        if (currentAllocated == TileCache::MAX_CACHED_TILES)
+        {
+            // Phase 2: Already capped, now gradually evict (happens after Phase 1)
+            // Decrement limit by 1 to trigger EvictLRU() to free 1 tile
+            // Silent to avoid log spam on sustained pressure
+            TileCache::MAX_CACHED_TILES -= 1;
+        }
+        else if (currentAllocated < TileCache::MAX_CACHED_TILES)
+        {
+            // Phase 1: First detection of memory pressure - freeze allocation at current level
+            printf("\n*** WARNING: Only %.1f GB free RAM (target: %.1f GB free) ***\n",
+                freeSystemRAM_GB, safetyMarginGB);
+            printf("    System total: %.1f GB, Used: %.1f GB (our process: %.1f GB)\n",
+                totalSystemRAM_GB, usedSystemRAM_GB, ourProcessGB);
+            printf("    Capping MAX_CACHED_TILES at %d (was %d)\n",
+                currentAllocated, TileCache::MAX_CACHED_TILES);
+            TileCache::MAX_CACHED_TILES = currentAllocated;
+            printf("    Further memory pressure will trigger gradual eviction\n");
+        }
+        // Note: If currentAllocated > MAX_CACHED_TILES, we do nothing. 
+        //    EvictLRU should bring currentAllocated down to MAX_CACHED_TILES
+
+
+        return false;  // Memory pressure detected
+    }
+
+    return true;  // Memory OK
+#else
+    return true;  // Non-Windows, no check
+#endif
+}
+
+// Get GPU VRAM in GB
+float GetGPU_VRAM_GB() {
+    GLint totalMemKB = 0;
+
+    // Try NVIDIA extension
+    glGetIntegerv(0x9049, &totalMemKB);  // GL_GPU_MEMORY_INFO_TOTAL_AVAILABLE_MEMORY_NVX
+    if (totalMemKB > 0) {
+        return totalMemKB / (1024.0f * 1024.0f);  // KB to GB
+    }
+
+    // Try AMD extension
+    GLint memInfo[4] = {0};
+    glGetIntegerv(0x87FC, memInfo);  // GL_VBO_FREE_MEMORY_ATI
+    if (memInfo[0] > 0) {
+        return memInfo[0] / (1024.0f * 1024.0f);  // KB to GB
+    }
+
+    // Intel GPU detection (Battlemage/Arc)
+    const char* renderer = (const char*)glGetString(GL_RENDERER);
+    if (renderer && strstr(renderer, "Intel")) {
+        GLint maxTexSize = 0;
+        glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maxTexSize);
+        // Heuristic for discrete Intel GPUs
+        if (maxTexSize >= 16384) {
+            return 12.0f;  // Battlemage typically has 12GB
+        }
+    }
+
+    // Fallback
+    return 4.0f;
+}
+
+// Safety check: Warn if tile count will likely exceed available memory
+// Always returns success - actual enforcement happens at runtime in GetTile()
+int CheckTileSafety(int width, int height, const char* context = "layout", static const float SAFETY_MARGIN_GB = 2.0) {
+    static float systemRAM_GB = GetSystemRAM_GB();
+    static float gpuVRAM_GB = GetGPU_VRAM_GB();
+    static bool firstRun = true;
+
+    if (firstRun) {
+        firstRun = false;
+        printf("\n=== SYSTEM MEMORY ANALYSIS ===\n");
+        printf("GPU: %s\n", (const char*)glGetString(GL_RENDERER));
+        printf("System RAM: %.1f GB total\n", systemRAM_GB);
+        printf("GPU VRAM: %.1f GB %s\n", gpuVRAM_GB,
+               (gpuVRAM_GB == 4.0f || gpuVRAM_GB == 12.0f) ? "(estimated)" : "(detected)");
+        printf("Note: Tile allocation enforced at runtime (stops when < %.1f GB RAM free)\n", SAFETY_MARGIN_GB);
+        printf("=============================\n\n");
+    }
+
+    // Calculate tile memory: TILE_SIZE^2 pixels × 4 bytes (RGBA)
+    const float TILE_SIZE_GB = (TileCache::TILE_SIZE * TileCache::TILE_SIZE * 4.0f) / (1024.0f * 1024.0f * 1024.0f);
+
+    int tilesX = width / TileCache::TILE_SIZE;
+    int tilesY = height / TileCache::TILE_SIZE;
+    int totalTiles = tilesX * tilesY;
+    float estimatedMem_GB = totalTiles * TILE_SIZE_GB;
+
+    // Get current system memory usage
+    float totalSystemRAM_GB = GetSystemRAM_GB();
+    float usedSystemRAM_GB = GetUsedPhysicalRAM_GB();
+    float freeSystemRAM_GB = totalSystemRAM_GB - usedSystemRAM_GB;
+    float usableRAM_GB = freeSystemRAM_GB - SAFETY_MARGIN_GB;
+
+    // Calculate approximate max tiles (VRAM fills first, then RAM)
+    int maxVRAMTiles = (int)(gpuVRAM_GB / TILE_SIZE_GB);
+    int maxRAMTiles = usableRAM_GB > 0 ? (int)(usableRAM_GB / TILE_SIZE_GB) : 0;
+    int estimatedMaxTiles = maxVRAMTiles + maxRAMTiles;
+     
+    printf("\n=== TILE SAFETY CHECK (%s) ===\n", context);
+    printf("World size: %i × %i pixels\n", width, height);
+    printf("Tile grid: %i × %i = %d tiles (%.1f GB)\n", tilesX, tilesY, totalTiles, estimatedMem_GB);
+    printf("System RAM: %.1f GB total, %.1f GB used, %.1f GB free\n",
+           totalSystemRAM_GB, usedSystemRAM_GB, freeSystemRAM_GB);
+    printf("Usable for tiles: %.1f GB (free - %.1f GB safety margin)\n",
+           usableRAM_GB, SAFETY_MARGIN_GB);
+    printf("Estimated max tiles: ~%d tiles (%d VRAM + %d RAM)\n",
+           estimatedMaxTiles, maxVRAMTiles, maxRAMTiles);
+
+    if (totalTiles > estimatedMaxTiles) {
+        printf("\n*** WARNING: Tile rendering will not complete - will run out of memory ***\n");
+        printf("    Layout needs %d tiles, but only ~%d tiles can fit in memory\n",
+               totalTiles, estimatedMaxTiles);
+        printf("    You will still be able to navigate the graph, but some tiles will not display.");
+    }
+
+    // Always return estimated max - runtime check will enforce the real limit
+    return estimatedMaxTiles;
 }
 
 
-//int main(int, char**)
 int main(int, char**)
 {
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER | SDL_INIT_GAMECONTROLLER) != 0)
@@ -153,80 +296,575 @@ int main(int, char**)
     ImGui_ImplSDL2_InitForOpenGL(window, gl_context);
     ImGui_ImplOpenGL3_Init(glsl_version);
 
+    // Get opengl methods beyond opengl 1.0 that we need 
+    typedef void (*PFNGLGENFRAMEBUFFERSPROC)(GLsizei, GLuint*);
+    typedef void (*PFNGLBINDFRAMEBUFFERPROC)(GLenum, GLuint);
+    typedef void (*PFNGLFRAMEBUFFERTEXTURE2DPROC)(GLenum, GLenum, GLenum, GLuint, GLint);
+    typedef GLenum(*PFNGLCHECKFRAMEBUFFERSTATUSPROC)(GLenum);
+
+    auto glGenFramebuffers = (PFNGLGENFRAMEBUFFERSPROC)SDL_GL_GetProcAddress("glGenFramebuffers");
+    auto glBindFramebuffer = (PFNGLBINDFRAMEBUFFERPROC)SDL_GL_GetProcAddress("glBindFramebuffer");
+    auto glFramebufferTexture2D = (PFNGLFRAMEBUFFERTEXTURE2DPROC)SDL_GL_GetProcAddress("glFramebufferTexture2D");
+    auto glCheckFramebufferStatus = (PFNGLCHECKFRAMEBUFFERSTATUSPROC)SDL_GL_GetProcAddress("glCheckFramebufferStatus");
+
+    // Setup Tile Cache for rendering (The Tile Cache keeps track of FBO tiles that make up the whole world space)
+    TileCache tileCache;
+    tileCache.Initialize(SDL_GL_GetProcAddress);
+
+    // Graph View world space dimensions (calculated from node bounds later)
+    int width;
+    int height;
+
     ImVec4 clear_color = ImVec4(0.45f, 0.55f, 0.60f, 1.00f);
 
-    static ImGui::ImGuiNodes imguiNodes;
-    //std::vector<ImGui::ImGuiNodesNode> nodesLinear;  // Not pointers!
+    //Initialize the core library architecture
+    static GraphData::DataModel* dataModel = nullptr;
+    static LayoutEngine* layoutEngine = nullptr;
+    static ImGui::GraphView graphView;
+
     bool nodeSetup = false;
-    // Main loop
+    bool nodesDirty = true;
+    // Main loop with event-driven rendering
     bool done = false;
+    bool needsRender = true;  // Force initial render
+    bool isInteracting = false;  // Track if user is actively interacting
     std::vector<float> extent;
+    static const float SAFETY_MARGIN_GB = 2.0f;
+
     while (!done)
     {
+        // Get actual window size for UI rendering (not FBO)
+        int window_width, window_height;
+        SDL_GetWindowSize(window, &window_width, &window_height);
+
+        // Event-driven rendering: wait for events when idle, poll continuously during interaction
         SDL_Event event;
-        while (SDL_PollEvent(&event))
-        {
-            ImGui_ImplSDL2_ProcessEvent(&event);
-            if (event.type == SDL_QUIT)
-                done = true;
-            if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_CLOSE &&
-                event.window.windowID == SDL_GetWindowID(window))
-                done = true;
+
+        if (!needsRender && !isInteracting && !nodesDirty) {
+            // Idle: wait up to 100ms for event (allows 10 FPS, for less GPU utilization go lower)
+            if (SDL_WaitEventTimeout(&event, 100)) {
+                ImGui_ImplSDL2_ProcessEvent(&event);
+                if (event.type == SDL_QUIT) done = true;
+                needsRender = true;  // Event occurred, render tiles
+            }   
         }
 
-        // Start the Dear ImGui frame
+        // Process any pending events
+        while (SDL_PollEvent(&event)) {
+            ImGui_ImplSDL2_ProcessEvent(&event);
+            if (event.type == SDL_QUIT) done = true;
+            needsRender = true;
+        }
+
+        // Camera state
+        static ImVec2 cameraOffset = ImVec2(0.0f, 0.0f); //World position at top left of viewport
+        static float cameraZoom = 0.5f;  // Start zoomed out (will auto-fit on first scroll)
+        static float minZoom = 0.1f;  // Minimum zoom (fit entire world)
+
+        // Track Node Editor window size from previous frame for tile visibility
+        static ImVec2 nodeEditorSize = ImVec2((float)window_width, (float)window_height);
+
+        // Node setup (first frame only) 
+        if (!nodeSetup) {
+            // Need ImGui context for font system during node creation
+            ImGui_ImplOpenGL3_NewFrame();
+            ImGui_ImplSDL2_NewFrame();
+            ImGui::NewFrame();
+
+            // Step 1: Create data model (simulated backend)
+            dataModel = new GraphData::DataModel();
+            dataModel->CreateNodesGrid(200000);  // 1000 nodes, 33 per row
+            //dataModel->CreateTestHierarchy();  // Simple test: 3 roots + 4 children
+            //dataModel->CreateLargeTestHierarchy();  // Larger test: 11 roots + 8 children
+
+            // Step 2: Create layout engine and compute positions
+            layoutEngine = new LayoutEngine();
+            layoutEngine->SetGridParameters(
+                150.0f,  // nodeWidth (base width before dynamic calculation)
+                50.0f,   // nodeHeight
+                50.0f,   // horizontalSpacing (used for layerSpacing = 2x)
+                50.0f    // verticalSpacing (gap between nodes in same layer)
+            );
+            layoutEngine->SetNodesPerRow(447); //For Grid
+
+            // Choose layout algorithm:
+            layoutEngine->ComputeLayout(*dataModel);          // Grid layout (simple, fast)
+            //layoutEngine->ComputeLayoutLayered(*dataModel);  // Layered layout (hierarchical, reduces crossings)
+
+            // Step 3: Set Architecture pointers
+            graphView.SetDataModel(dataModel);
+            graphView.SetLayoutengine(layoutEngine);
+
+            // Step 4: Get world bounds from layout engine (replaces CalculateNodesBounds)
+            ImRect worldBounds = layoutEngine->GetWorldBounds();
+            width = (int)worldBounds.GetWidth();
+            height = (int)worldBounds.GetHeight();
+
+            // SAFETY CHECK: Warn if layout will exceed memory (non-blocking)
+            // Actual enforcement happens at runtime in GetTile()
+            int estimatedMaxTiles = CheckTileSafety(width, height, "initial setup", SAFETY_MARGIN_GB);
+
+            // Calculate memory budget for our process
+            float totalSystemRAM_GB = GetSystemRAM_GB();
+
+            // Get baseline memory for informational purposes
+#ifdef _WIN32
+            PROCESS_MEMORY_COUNTERS_EX pmc;
+            float baselineMemoryGB = 0.0f;
+            if (GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*)&pmc, sizeof(pmc))) {
+                baselineMemoryGB = pmc.WorkingSetSize / (1024.0f * 1024.0f * 1024.0f);
+            }
+#else
+            float baselineMemoryGB = 2.0f;  // Conservative estimate for non-Windows
+#endif
+
+            printf("\n=== MEMORY BUDGET CALCULATION ===\n");
+            printf("System total RAM: %.1f GB\n", totalSystemRAM_GB);
+            printf("Our process budget: %.2f GB (total - safety)\n", totalSystemRAM_GB - SAFETY_MARGIN_GB);
+            printf("Current baseline (before tiles): %.2f GB\n", baselineMemoryGB);
+            printf("Budget remaining for tiles + overhead: %.2f GB\n", totalSystemRAM_GB - baselineMemoryGB - SAFETY_MARGIN_GB);
+            printf("Note: Overhead (ImGui, caches) will consume part of budget\n");
+            
+
+            // Set memory limits on TileCache (runtime checks enforce these)
+            tileCache.SetMemoryLimits(totalSystemRAM_GB - SAFETY_MARGIN_GB, totalSystemRAM_GB);
+
+            printf("=================================\n\n");
+
+            // Set initial camera zoom to fit all nodes
+            //   Using window size since GetContentRegionAvail() isn't reliable during setup
+            //   Add 10% buffer so the padding is visible as breathing room, not just at edge of viewport
+            float minZoomX = ((float)window_width * 0.9f) / (float)width;
+            float minZoomY = ((float)window_height * 0.9f) / (float)height;
+            minZoom = ImMin(minZoomX, minZoomY);
+            cameraZoom = minZoom;
+#ifndef NDEBUG
+            printf("Window size: %dx%d, World size: %dx%d\n", window_width, window_height, width, height);
+            printf("World size from LayoutEngine: %dx%d\n", width, height);
+            printf("LayoutEngine bounds: Min(%.1f, %.1f) Max(%.1f, %.1f)\n",
+                   worldBounds.Min.x, worldBounds.Min.y, worldBounds.Max.x, worldBounds.Max.y);
+            printf("Initial camera zoom: %.2f\n", cameraZoom);
+#endif
+
+            // Mark all tiles dirty for initial render
+            tileCache.MarkAllDirty();
+
+            ImGui::EndFrame();
+            nodeSetup = true;
+            nodesDirty = true;
+        }
+
+        // Periodic memory monitoring (calls EnforceMemoryLimits which checks every 0.5s)
+        static float totalSystemRAM_GB_cached = GetSystemRAM_GB();
+        EnforceMemoryLimits(tileCache, totalSystemRAM_GB_cached, SAFETY_MARGIN_GB);
+
+        // Calculate visible tiles based on camera (using previous frame's Node Editor size)
+        ImVec2 worldSize = ImVec2((float)width, (float)height);
+        std::vector<Tile*> visibleTiles = tileCache.GetVisibleTiles(cameraOffset, cameraZoom, nodeEditorSize, worldSize);
+
+#ifndef NDEBUG
+        // Debug: Print visible tiles and camera state during interaction
+        static int lastVisibleCount = -1;
+        static float lastZoom = -1.0f;
+        if ((int)visibleTiles.size() != lastVisibleCount || fabs(cameraZoom - lastZoom) > 0.01f) {
+            printf("Visible tiles: %d, Zoom: %.2f, CameraOffset: (%.0f, %.0f)\n",
+                   (int)visibleTiles.size(), cameraZoom, cameraOffset.x, cameraOffset.y);
+            lastVisibleCount = (int)visibleTiles.size();
+            lastZoom = cameraZoom;
+        }
+#endif
+
+        // Check if any visible tiles are dirty AND can be rendered
+        bool anyTilesDirty = false;
+        for (Tile* tile : visibleTiles) {
+            if (tile->isDirty) {
+                // If we're at MAX_CACHED_TILES, only render already-allocated dirty tiles
+                if ((tileCache.GetAllocatedTileCount() >= TileCache::MAX_CACHED_TILES) && !tile->isAllocated) {
+                    continue;  // Skip unallocated tiles when at limit
+                }
+                anyTilesDirty = true;
+                break;
+            }
+        }
+
+        // Render dirty tiles
+        if (anyTilesDirty) {
+            ImVec4 bg = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
+
+            for (Tile* tile : visibleTiles) {
+                if (!tile->isDirty) continue;
+
+                // Hard limit: Stop allocation if at tile cache limit
+                int currentAllocated = tileCache.GetAllocatedTileCount();
+                if (currentAllocated >= TileCache::MAX_CACHED_TILES) {
+                    printf("INFO: Reached MAX_CACHED_TILES (%d), stopping tile allocation\n",
+                           TileCache::MAX_CACHED_TILES);
+                    break;
+                }
+
+                // Check memory BEFORE each allocation (force check, bypass 0.5s throttle)
+                if (!EnforceMemoryLimits(tileCache, totalSystemRAM_GB_cached, SAFETY_MARGIN_GB, true)) {
+                    printf("CRITICAL: Low RAM detected, stopping tile allocation\n");
+                    break;
+                }
+
+                // Allocate GL resources if not already allocated
+                // GetVisibleTiles() only creates metadata, doesn't allocate
+                if (!tile->isAllocated) {
+                    tileCache.AllocateTile(tile);
+                    if (!tile->isAllocated) {
+                        continue;  // Allocation failed (GPU error already printed), skip this tile
+                    }
+                }
+
+                // Start ImGui frame for this tile
+                ImGui_ImplOpenGL3_NewFrame();
+                ImGui_ImplSDL2_NewFrame();
+
+                // Set DisplaySize to tile size BEFORE NewFrame
+                ImGui::GetIO().DisplaySize = ImVec2((float)TileCache::TILE_SIZE, (float)TileCache::TILE_SIZE);
+
+                ImGui::NewFrame();
+
+                // Bind tile FBO and clear
+                glBindFramebuffer(GL_FRAMEBUFFER, tile->fbo);
+                glViewport(0, 0, TileCache::TILE_SIZE, TileCache::TILE_SIZE);
+                glClearColor(bg.x, bg.y, bg.z, bg.w);
+                glClear(GL_COLOR_BUFFER_BIT);
+
+                // Create fullscreen window for rendering (unique name per tile to avoid imgui state contamination)
+                char windowName[64];
+                snprintf(windowName, sizeof(windowName), "##TileRender_%d_%d",
+                         (int)(tile->worldBounds.Min.x / TileCache::TILE_SIZE),
+                         (int)(tile->worldBounds.Min.y / TileCache::TILE_SIZE));
+
+                ImGui::SetNextWindowPos(ImVec2(0, 0));
+                ImGui::SetNextWindowSize(ImVec2((float)TileCache::TILE_SIZE, (float)TileCache::TILE_SIZE));
+                ImGui::Begin(windowName, nullptr,
+                    ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                    ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
+                    ImGuiWindowFlags_NoBackground);
+
+                // Render nodes to this tile
+                graphView.RenderToTile(tile);
+
+                ImGui::End();
+                ImGui::Render();
+                ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+
+                // Unbind FBO after each tile render
+                glBindFramebuffer(GL_FRAMEBUFFER, 0);
+
+                tile->isDirty = false;
+            }
+
+            printf("Rendered %d dirty tiles (%d total allocated)\n",
+                   (int)visibleTiles.size(), tileCache.GetAllocatedTileCount());
+
+            // Post-render memory check: RAM can spike after batch allocation
+            // Force check to detect if we need to start evicting next frame
+            EnforceMemoryLimits(tileCache, totalSystemRAM_GB_cached, SAFETY_MARGIN_GB, true);
+
+            nodesDirty = false;
+        }
+
+        // Evict old tiles if over memory limit (runs every frame, not just when rendering)
+        // This ensures newly visible tiles are properly marked as needing re-render
+        tileCache.EvictLRU();
+
+        // Render UI
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplSDL2_NewFrame();
         ImGui::NewFrame();
+        ImGui::GetIO().DisplaySize = ImVec2((float)window_width, (float)window_height);
 
-        if (!nodeSetup)
-        {
-            //Setup Nodes
-            //CreateNodesGrid(imguiNodes, 200000, 400);
-            //nodesLinear.resize(1000000);
-            //for (int i = 0; i < 1000000; ++i) {
-            //    nodesLinear[i].BuildNodeGeometry(ImVec2(100, 100), ImVec2(100, 100));
-            //    int row = i / 1000;
-            //    int col = i % 1000;
-            //
-            //    // Position nodes spaced by 200 units horizontally and 100 units vertically, adjusted by scale
-            //    ImVec2 position = ImVec2(col * 200.f, row * 100.f) / imguiNodes.scale_;
-            //    nodesLinear[i].area_name_.Translate(position);
-            //    nodesLinear[i].area_node_.Translate(position);
-            //    // Store pointers to linearArray elements
-            //
-            //    imguiNodes.nodes_.push_back(&nodesLinear[i]);
-            //}
-            CreateNodesGrid(imguiNodes, 200000, 150);
-            nodeSetup = true;
-            imguiNodes.Update();
+        ImGui::Begin("Node Editor");
+
+        ImVec2 regionAvail = ImGui::GetContentRegionAvail();
+
+        // Update Node Editor size for next frame's tile visibility calculation
+        nodeEditorSize = regionAvail;
+
+        // Get window position for tile positioning
+        ImVec2 windowPos = ImGui::GetCursorScreenPos();
+
+        // Always composite tiles to screen - the tiles themselves are cached textures
+        // The expensive part (rendering nodes into FBO tiles) only happens when nodesDirty=true
+        ImDrawList* drawList = ImGui::GetWindowDrawList();
+
+        // Calculate visible world region based on camera
+        ImVec2 visibleWorldMin = cameraOffset;
+        ImVec2 visibleWorldMax = cameraOffset + (ImVec2((float)width, (float)height) / cameraZoom);
+
+        for (Tile* tile : visibleTiles) {
+            // Transform tile world bounds to screen space
+            // screen_pos = (world_pos - cameraOffset) * cameraZoom + windowPos
+
+            ImVec2 tileWorldMin = tile->worldBounds.Min;
+            ImVec2 tileWorldMax = tile->worldBounds.Max;
+
+            // Apply camera transform: translate and scale (maintain aspect ratio!)
+            ImVec2 tileScreenMin = (tileWorldMin - cameraOffset) * cameraZoom + windowPos;
+            ImVec2 tileScreenMax = (tileWorldMax - cameraOffset) * cameraZoom + windowPos;
+
+            // Clip to viewport
+            ImVec2 viewportMin = windowPos;
+            ImVec2 viewportMax = windowPos + regionAvail;
+            if (tileScreenMax.x < viewportMin.x || tileScreenMin.x > viewportMax.x ||
+                tileScreenMax.y < viewportMin.y || tileScreenMin.y > viewportMax.y)
+                continue;  // Tile not visible, skip
+
+            // Skip tiles that were evicted (don't re-allocate them!)
+            if (!tile->isAllocated) {
+                // Draw placeholder for evicted tiles (light gray checkerboard)
+                drawList->AddRectFilled(tileScreenMin, tileScreenMax, IM_COL32(200, 200, 200, 255));
+                drawList->AddRect(tileScreenMin, tileScreenMax, IM_COL32(150, 150, 150, 255), 0.0f, 0, 2.0f);
+                continue;
+            }
+
+            // FBO textures are upside-down (OpenGL origin is bottom-left, ImGui is top-left)
+            ImVec2 uv0 = ImVec2(0.0f, 1.0f);  // Top-left in ImGui = bottom-left in OpenGL
+            ImVec2 uv1 = ImVec2(1.0f, 0.0f);  // Bottom-right in ImGui = top-right in OpenGL
+
+            drawList->AddImage((void*)(intptr_t)tile->texture, tileScreenMin, tileScreenMax, uv0, uv1);
         }
 
-        if (ImGui::Begin("Node Editor")) {
-            
-            imguiNodes.ProcessNodes();
-            imguiNodes.ProcessContextMenu();
-            imguiNodes.Update();
+        // Create invisible button for input handling
+        ImGui::SetCursorScreenPos(windowPos);
+        ImGui::InvisibleButton("##canvas", regionAvail);
+     
+        // Handle pan (Right mouse drag)
+        if (ImGui::IsItemHovered() && ImGui::IsMouseDragging(ImGuiMouseButton_Right)) {
+            ImVec2 mouseDelta = ImGui::GetIO().MouseDelta * 2;
+            // Scale mouse delta by zoom (more zoomed = faster pan in texture space)
+            cameraOffset.x -= mouseDelta.x / cameraZoom;
+            cameraOffset.y -= mouseDelta.y / cameraZoom;
         }
-        ImGui::GetIO().ConfigWindowsMoveFromTitleBarOnly = true;
+     
+        // Handle zoom (mouse wheel)
+        if (ImGui::IsItemHovered() && ImGui::GetIO().MouseWheel != 0.0f) {
+            float zoomDelta = ImGui::GetIO().MouseWheel * 0.1f;
+            float oldZoom = cameraZoom;
+            cameraZoom *= (1.0f + zoomDelta);
 
-        ImGui::End();   
+            // Clamp zoom: minZoom = entire world visible, 10.0 = zoomed in 10x
+            cameraZoom = ImMax(minZoom, ImMin(cameraZoom, 10.0f));
+
+            // Zoom towards mouse cursor position (keep world point under cursor stationary)
+            ImVec2 mousePos = ImGui::GetIO().MousePos;
+            ImVec2 canvasPos = windowPos;  // Use the canvas position from earlier
+
+            // Calculate Mouse position relative to canvas, and World position at cursor before zoom: 
+            ImVec2 mouseLocalPos = ImVec2(
+                mousePos.x - canvasPos.x,
+                mousePos.y - canvasPos.y
+            ); 
+            ImVec2 worldPosAtCursor = ImVec2(
+                cameraOffset.x + mouseLocalPos.x / oldZoom,
+                cameraOffset.y + mouseLocalPos.y / oldZoom
+            );
+
+            // After zoom, adjust camera so same world point stays under cursor
+            cameraOffset.x = worldPosAtCursor.x - mouseLocalPos.x / cameraZoom;
+            cameraOffset.y = worldPosAtCursor.y - mouseLocalPos.y / cameraZoom;
+        }
+
+        // Clamp camera bounds to prevent showing empty space beyond world edges of [0,0] to [width, height]
+        // With 1:1 pixel mapping: visibleWorldSize = viewportSize / zoom
+        float visibleWorldWidth = regionAvail.x / cameraZoom;
+        float visibleWorldHeight = regionAvail.y / cameraZoom;
+        float minOffsetX = ImMax(0.0f, (float)width - visibleWorldWidth); //when bottom right of viewport -> bottom right of world
+        float minOffsetY = ImMax(0.0f, (float)height - visibleWorldHeight);
+
+        cameraOffset.x = ImClamp(cameraOffset.x, 0.0f, minOffsetX);
+        cameraOffset.y = ImClamp(cameraOffset.y, 0.0f, minOffsetY);
+
+        // We don't mark tiles dirty when camera changes - Tiles are pre-rendered and cached.
+        // Tiles only become dirty when:
+        // 1. First created (isDirty = true in constructor)
+        // 2. User edits nodes (handled by mouse click below)
+
+        // Track interaction state to determine if we need continuous rendering
+        isInteracting = false;
+
+        // Check if user is actively interacting
+        if (ImGui::IsItemHovered()) {
+            // Pan camera (Right mouse drag)
+            if (ImGui::IsMouseDragging(ImGuiMouseButton_Right)) {
+                isInteracting = true;  // Panning
+                needsRender = true;
+            }
+
+            // Zoom camera (Mouse wheel)
+            if (ImGui::GetIO().MouseWheel != 0.0f) {
+                isInteracting = true;  // Zooming
+                needsRender = true;
+            }
+
+            // Convert screen position to world position for node interaction
+            ImVec2 mouseScreen = ImGui::GetIO().MousePos - windowPos;
+            ImVec2 mouseWorld = cameraOffset + (mouseScreen / cameraZoom);
+
+            // Select node (Left mouse click)
+            if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                // First check if Shift+clicked on subgraph boundary (to collapse)
+                int expandedSubgraphId = graphView.GetExpandedSubgraphAt(mouseWorld);
+
+                if (expandedSubgraphId != -1 && ImGui::GetIO().KeyShift) {
+                    // Clicked on subgraph boundary - collapse it
+                    
+                    std::map<int, ImVec2> oldPositions = layoutEngine->nodePositions_; //Capture old layout state
+                    layoutEngine->CollapseNode(expandedSubgraphId); //Collapse the subgraph
+
+                    //Recompute layout
+                    //layoutEngine->ComputeLayout(*dataModel);
+                    layoutEngine->ComputeLayoutLayered(*dataModel);
+
+                    //Update world bounds and minZoom
+                    ImRect worldBounds = layoutEngine->GetWorldBounds();
+                    width = (int)worldBounds.GetWidth();
+                    height = (int)worldBounds.GetHeight();
+
+                    // Add 10% buffer so padding is visible
+                    // Using nodeEditorSize (previous frame) instead of GetContentRegionAvail() b/c isn't valid yet during click handler
+                    float minZoomX = (nodeEditorSize.x * 0.9f) / (float)width;
+                    float minZoomY = (nodeEditorSize.y * 0.9f) / (float)height;
+                    minZoom = ImMin(minZoomX, minZoomY);
+
+                    //Find which regions changed, then mark changed tiles dirty
+                    std::vector<ImRect> changedRegions = layoutEngine->GetChangedRegions(oldPositions);
+                    for (const ImRect& region : changedRegions) {
+                        tileCache.MarkDirty(region);
+                    }
+
+                    // Selectively clear cache: only remove collapsed parent and its children
+                    const GraphData::Node* collapsedNode = dataModel->GetNode(expandedSubgraphId);
+                    if (collapsedNode) {
+                        // Remove all children from cache
+                        for (int childId : collapsedNode->childNodeIds) {
+                            auto it = graphView.nodeViewCache_.find(childId);
+                            if (it != graphView.nodeViewCache_.end()) {
+                                delete it->second;
+                                graphView.nodeViewCache_.erase(it);
+                            }
+                        }
+                    }
+                    // Note: collapsed parent node will be recreated when it becomes active again
+                    graphView.connectionCacheValid_ = false;
+
+                    //Trigger re-render
+                    nodesDirty = true;
+                    needsRender = true;
+                }
+                else {
+                    // Not on subgraph boundary, check if clicked on a node
+                    ImGui::NodeView* clickedNode = graphView.GetNodeAt(mouseWorld);
+
+                    if (clickedNode) {
+                        // Check if this is an expandable node and Shift is pressed
+                        if (clickedNode->isExpandable && ImGui::GetIO().KeyShift) {
+
+                            //Capture old layout state for dirty region detection
+                            std::map<int, ImVec2> oldPositions = layoutEngine->nodePositions_;
+
+                            //Toggle expand state in LayoutEngine
+                            layoutEngine->ToggleExpand(clickedNode->nodeId);
+
+                            //Recompute layout with new hierarchy state
+                            //layoutEngine->ComputeLayout(*dataModel);
+                            layoutEngine->ComputeLayoutLayered(*dataModel);
+
+                            //Update world bounds and minZoom
+                            ImRect worldBounds = layoutEngine->GetWorldBounds();
+                            width = (int)worldBounds.GetWidth();
+                            height = (int)worldBounds.GetHeight();
+
+                            // Add 10% buffer so padding is visible
+                            // Using nodeEditorSize (previous frame) instead of GetContentRegionAvail() b/c isn't valid yet during click handler
+                            float minZoomX = (nodeEditorSize.x * 0.9f) / (float)width;
+                            float minZoomY = (nodeEditorSize.y * 0.9f) / (float)height;
+                            minZoom = ImMin(minZoomX, minZoomY);
+
+                            //Find which regions changed, mark them dirty
+                            std::vector<ImRect> changedRegions = layoutEngine->GetChangedRegions(oldPositions);
+                            for (const ImRect& region : changedRegions) {
+                                tileCache.MarkDirty(region);
+                            }
+
+                            // Selectively clear cache: only remove expanded parent (it's being replaced by children)
+                            auto it = graphView.nodeViewCache_.find(clickedNode->nodeId);
+                            if (it != graphView.nodeViewCache_.end()) {
+                                delete it->second;
+                                graphView.nodeViewCache_.erase(it);
+                            }
+                            // Note: children will be created fresh when GetNodeView is called for them
+                            graphView.connectionCacheValid_ = false;
+
+                            //Trigger re-render
+                            nodesDirty = true;
+                            needsRender = true;
+                        } else {
+                            // Select node (hold Ctrl to add to selection)
+                            bool addToSelection = ImGui::GetIO().KeyCtrl;
+                            graphView.SelectNode(clickedNode, addToSelection);
+
+                            // Mark tiles containing this node dirty
+                            tileCache.MarkDirty(clickedNode->area_node_);
+                            nodesDirty = true;
+                            needsRender = true;
+                        }
+                    } else {
+                        // Clicked empty space - clear selection
+                        graphView.ClearSelection();
+                        needsRender = true;
+                    }
+                }
+            }
+
+            // Drag selected nodes (Left mouse drag)
+            if (ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+                ImVec2 mouseDelta = ImGui::GetIO().MouseDelta / cameraZoom;
+                graphView.DragSelectedNodes(mouseDelta);
+
+                // Mark all visible tiles dirty (nodes moved)
+                for (Tile* tile : visibleTiles) {
+                    tile->isDirty = true;
+                }
+
+                nodesDirty = true;
+                isInteracting = true;  // Dragging nodes
+                needsRender = true;
+            }
+        }
+
+        // Reset needsRender flag after this frame (unless still interacting)
+        if (!isInteracting && !nodesDirty) {
+            needsRender = false;
+        }
+
+        ImGui::End();
 
         ImGui::Begin("FPS Counter");
         ImGui::Text("FPS: %.1f", ImGui::GetIO().Framerate);
+
+        // Tile statistics (reuse worldSize from earlier in the loop)
+        int allocatedTiles = tileCache.GetAllocatedTileCount();
+        int visibleTileCount = tileCache.GetVisibleTiles(cameraOffset, cameraZoom,
+                                                         nodeEditorSize, worldSize).size();
+        ImGui::Text("Tiles: %d visible, %d allocated", visibleTileCount, allocatedTiles);
+        ImGui::Text("Memory: ~%.1f GB", allocatedTiles * 268.0f / 1024.0f);
+
         ImGui::End();
 
-        // Rendering
         ImGui::Render();
+
         glViewport(0, 0, (int)io.DisplaySize.x, (int)io.DisplaySize.y);
-        glClearColor(
-            clear_color.x * clear_color.w,
-            clear_color.y * clear_color.w,
-            clear_color.z * clear_color.w,
-            clear_color.w);
+        glClearColor(clear_color.x, clear_color.y, clear_color.z, clear_color.w);
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         SDL_GL_SwapWindow(window);
+
+
     }
 
     // Cleanup

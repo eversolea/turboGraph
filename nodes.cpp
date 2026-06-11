@@ -1,4 +1,7 @@
 
+#include "nodes.h"
+#include "TileCache.h"
+
 namespace ImGui
 {
     template<int n>
@@ -88,260 +91,9 @@ namespace ImGui
         return minSquaredDistance;
     }
 
-	bool ImGuiNodes::UpdateCanvasGeometry(ImDrawList * draw_list)
+	NodeView* GraphView::CreateNodeFromDesc(NodeViewDesc* desc, ImVec2 pos)
 	{
-		ImGuiIO& io = ImGui::GetIO();
-
-		pos_ = ImGui::GetWindowPos();
-		size_ = ImGui::GetWindowSize();
-		mouse_ = ImGui::GetMousePos();
-
-		ImRect canvas(pos_, pos_ + size_);
-		
-		if (!ImGui::IsMouseDown(0) && canvas.Contains(mouse_))
-		{
-			if (ImGui::IsMouseDragging(1))
-				scroll_ += io.MouseDelta;
-
-			if (io.KeyShift && !io.KeyCtrl)
-				scroll_.x += io.MouseWheel * 16.0f;
-
-			if (!io.KeyShift && !io.KeyCtrl)
-				scroll_.y += io.MouseWheel * 16.0f;
-
-			if (!io.KeyShift && io.KeyCtrl)
-			{
-				ImVec2 focus = (mouse_ - scroll_ - pos_) / scale_;
-
-				if (io.MouseWheel < 0.0f)
-					for (float zoom = io.MouseWheel; zoom < 0.0f; zoom += 1.0f)
-						scale_ = ImMax(0.01f, scale_ / 1.05f);
-
-				if (io.MouseWheel > 0.0f)
-					for (float zoom = io.MouseWheel; zoom > 0.0f; zoom -= 1.0f)
-						scale_ = ImMin(3.0f, scale_ * 1.05f);
-
-				ImVec2 shift = scroll_ + (focus * scale_);
-				scroll_ += mouse_ - shift - pos_;
-			}
-
-			if (ImGui::IsMouseReleased(1))
-				if (io.MouseDragMaxDistanceSqr[1] < (io.MouseDragThreshold * io.MouseDragThreshold))
-					ImGui::OpenPopup("NodesContextMenu");
-		}
-
-		////////////////////////////////////////////////////////////////////////////////
-
-		const float grid = 64.0f * scale_;
-
-		for (float x = fmodf(scroll_.x, grid); x < size_.x; x += grid)
-			draw_list->AddLine(ImVec2(x, 0.0f) + pos_, ImVec2(x, size_.y) + pos_, ImColor(0.5f, 0.5f, 0.5f, 0.1f));
-			
-		for (float y = fmodf(scroll_.y, grid); y < size_.y; y += grid)
-			draw_list->AddLine(ImVec2(0.0f, y) + pos_, ImVec2(size_.x, y) + pos_, ImColor(0.5f, 0.5f, 0.5f, 0.1f));
-
-		return true;
-	}
-
-	ImGuiNodesNode* ImGuiNodes::UpdateNodesFromCanvas()
-	{
-		ImGuiIO& io = ImGui::GetIO();
-
-		ImVec2 offset = pos_ + scroll_;
-		ImRect canvas(pos_, pos_ + size_);
-		ImGuiNodesNode* hovered_node = NULL;
-
-		for (int node_idx = 0; node_idx < nodes_.size(); ++node_idx)
-		{
-			ImGuiNodesNode* node = nodes_[node_idx];
-
-			ImRect node_rect = node->area_node_;
-			node_rect.Min *= scale_;
-			node_rect.Max *= scale_;
-			node_rect.Translate(offset);
-
-			node_rect.ClipWith(canvas);
-
-			if (canvas.Overlaps(node_rect))
-			{
-				node->state_ |= ImGuiNodesNodeStateFlag_Visible;
-				node->state_ &= ~ImGuiNodesNodeStateFlag_Hovered;
-			}
-			else
-			{
-				node->state_ &= ~(ImGuiNodesNodeStateFlag_Visible | ImGuiNodesNodeStateFlag_Hovered | ImGuiNodesNodeStateFlag_Marked);
-				continue;
-			}
-
-			////////////////////////////////////////////////////////////////////////////////
-
-			if (!hovered_node && node_rect.Contains(mouse_))
-				hovered_node = node;
-
-			////////////////////////////////////////////////////////////////////////////////
-
-			for (int input_idx = 0; input_idx < node->inputs_.size(); ++input_idx)
-			{
-				ImGuiNodesInput* input = node->inputs_[input_idx];
-
-				if (input->type_ == ImGuiNodesConnectorType_Invisible)
-					continue;
-
-                input->state_ &= ~(ImGuiNodesConnectorStateFlag_Hovered | ImGuiNodesConnectorStateFlag_Consider | ImGuiNodesConnectorStateFlag_Dragging);
-
-                if (state_ == ImGuiNodesState_DraggingInput)
-				{
-					if (input == element_input_)
-                        input->state_ |= ImGuiNodesConnectorStateFlag_Dragging;
-
-					continue;
-				}				
-
-                if (state_ == ImGuiNodesState_DraggingOutput)
-				{
-					if (element_node_ == node)
-						continue;
-
-					if (ConnectionMatrix(node, element_node_, input, element_output_))
-						input->state_ |= ImGuiNodesConnectorStateFlag_Consider;
-				}
-
-				if (!hovered_node || hovered_node != node)
-					continue;
-
-				ImRect input_rect = input->area_input_;
-				input_rect.Min *= scale_;
-				input_rect.Max *= scale_;
-				input_rect.Translate(offset);
-
-				if (input_rect.Contains(mouse_))
-				{
-                    if (state_ != ImGuiNodesState_DraggingOutput)
-					{
-						input->state_ |= ImGuiNodesConnectorStateFlag_Hovered;
-						continue;
-					}
-					
-					if (input->state_ & ImGuiNodesConnectorStateFlag_Consider)
-						input->state_ |= ImGuiNodesConnectorStateFlag_Hovered;
-				}				
-			}
-
-			////////////////////////////////////////////////////////////////////////////////
-			
-			for (int output_idx = 0; output_idx < node->outputs_.size(); ++output_idx)
-			{
-				ImGuiNodesOutput* output = node->outputs_[output_idx];
-
-				if (output->type_ == ImGuiNodesConnectorType_Invisible)
-					continue;
-
-                output->state_ &= ~(ImGuiNodesConnectorStateFlag_Hovered | ImGuiNodesConnectorStateFlag_Consider | ImGuiNodesConnectorStateFlag_Dragging);
-
-                if (state_ == ImGuiNodesState_DraggingOutput)
-				{
-					if (output == element_output_)
-                        output->state_ |= ImGuiNodesConnectorStateFlag_Dragging;
-
-					continue;
-				}
-
-                if (state_ == ImGuiNodesState_DraggingInput)
-				{
-					if (element_node_ == node)
-						continue;
-
-					if (ConnectionMatrix(element_node_, node, element_input_, output))
-						output->state_ |= ImGuiNodesConnectorStateFlag_Consider;
-				}
-
-				if (!hovered_node || hovered_node != node)
-					continue;
-				
-				ImRect output_rect = output->area_output_;
-				output_rect.Min *= scale_;
-				output_rect.Max *= scale_;
-				output_rect.Translate(offset);
-
-				if (output_rect.Contains(mouse_))
-				{
-                    if (state_ != ImGuiNodesState_DraggingInput)
-					{
-						output->state_ |= ImGuiNodesConnectorStateFlag_Hovered;
-						continue;
-					}
-
-					if (output->state_ & ImGuiNodesConnectorStateFlag_Consider)
-						output->state_ |= ImGuiNodesConnectorStateFlag_Hovered;
-				}
-			}
-
-			////////////////////////////////////////////////////////////////////////////////
-				
-			if (state_ == ImGuiNodesState_Selecting)
-			{
-				if (io.KeyCtrl && area_.Overlaps(node_rect))
-				{
-					node->state_ |= ImGuiNodesNodeStateFlag_Marked;
-					continue;
-				}
-
-				if (!io.KeyCtrl && area_.Contains(node_rect))
-				{
-					node->state_ |= ImGuiNodesNodeStateFlag_Marked;
-					continue;
-				}
-
-				node->state_ &= ~ImGuiNodesNodeStateFlag_Marked;
-			}		
-		}
-
-		////////////////////////////////////////////////////////////////////////////////
-
-		if (hovered_node)
-			hovered_node->state_ |= ImGuiNodesNodeStateFlag_Hovered;
-
-		return hovered_node;
-	}
-
-    ImGuiNodesConnectionPair* ImGuiNodes::UpdateConnectionsFromCanvas()
-    {
-        ImGuiNodesConnectionPair* ret = NULL;
-        ImVector<ImGuiNodesConnectionPair>::iterator it = nodes_connections_.begin();
-        while ( it != nodes_connections_.end() )
-        {
-            // TODO: optimise this by first checking within canvas and checking within bezier bbox
-            if ( ret == NULL )
-            {
-                ImVec2 p1, p2, p3, p4;
-                p1 = (it->output->pos_ + pos_) * scale_;
-                p2 = p1 + (ImVec2(+50.0f, 0.0f) * scale_);
-                p3 = (it->input->pos_ + pos_) * scale_;
-                p4 = p3 + (ImVec2(-50.0f, 0.0f) * scale_);
-                const float distance_squared = GetSquaredDistanceToBezierCurve(mouse_, p1, p2, p3, p4);
-
-                if (distance_squared < (10.0f * 10.0f) )
-                {
-                    it->state = ImGuiNodesConnectionStateFlag_Hovered;
-                    ret = &*it;
-                }
-                else
-                {
-                    it->state = ImGuiNodesConnectionStateFlag_Default;
-                }
-            }
-            else
-            {
-                it->state = ImGuiNodesConnectionStateFlag_Default;
-            }
-            ++it;
-        }
-        return ret;
-    }
-
-	ImGuiNodesNode* ImGuiNodes::CreateNodeFromDesc(ImGuiNodesNodeDesc* desc, ImVec2 pos)
-	{
-		ImGuiNodesNode* node = new ImGuiNodesNode(desc->name_, desc->type_);
+		NodeView* node = new NodeView(desc->name_, desc->type_);
 		
 		ImVec2 inputs;
 		ImVec2 outputs;
@@ -353,7 +105,7 @@ namespace ImGui
 			if (desc->inputs_[input_idx].type_ == ImGuiNodesConnectorType_None)
 				break;
 
-			ImGuiNodesInput* input = new ImGuiNodesInput(desc->inputs_[input_idx].name_, desc->inputs_[input_idx].type_);
+			NodesInput* input = new NodesInput(desc->inputs_[input_idx].name_, desc->inputs_[input_idx].type_);
 
 			inputs.x = ImMax(inputs.x, input->area_input_.GetWidth());
 			inputs.y += input->area_input_.GetHeight();
@@ -365,7 +117,7 @@ namespace ImGui
 			if (desc->outputs_[output_idx].type_ == ImGuiNodesConnectorType_None)
 				break;
 		
-			ImGuiNodesOutput* output = new ImGuiNodesOutput(desc->outputs_[output_idx].name_, desc->outputs_[output_idx].type_);
+			NodesOutput* output = new NodesOutput(desc->outputs_[output_idx].name_, desc->outputs_[output_idx].type_);
 		
 			outputs.x = ImMax(outputs.x, output->area_output_.GetWidth());
 			outputs.y += output->area_output_.GetHeight();
@@ -375,339 +127,332 @@ namespace ImGui
 		////////////////////////////////////////////////////////////////////////////////
 		
 		node->BuildNodeGeometry(inputs, outputs);
-		node->TranslateNode(pos - node->area_node_.GetCenter());
-		node->state_ |= ImGuiNodesNodeStateFlag_Visible | ImGuiNodesNodeStateFlag_Hovered;
+		node->TranslateNode(pos); //
+		node->state_ |= NodeStateFlag_Visible | NodeStateFlag_Hovered;
 
-		return node;
+		return node;	
 	}
 
-	void ImGuiNodes::Update()
-	{
-		ImGuiIO& io = ImGui::GetIO();
-		
-		////////////////////////////////////////////////////////////////////////////////
+	// Retrieves cached NodeView for the given nodeID, or creates and caches it if not found
+	NodeView* GraphView::GetNodeView(const GraphData::Node& dataNode, ImVec2 position) {
+		auto it = ImGui::GraphView::nodeViewCache_.find(dataNode.id);
+		if (it != nodeViewCache_.end()) {
+			// Update hierarchy state even for cached nodes (expand state may have changed)
+			it->second->isExpandable = dataNode.isExpandable;
+			it->second->isExpanded = layoutEngine->IsExpanded(dataNode.id);
 
-		if (UpdateCanvasGeometry(ImGui::GetWindowDrawList()))
-		{
-			ImGuiNodesNode* hovered_node = UpdateNodesFromCanvas();
-            ImGuiNodesConnectionPair* hovered_conn = NULL;
-            bool consider_hover = state_ == ImGuiNodesState_Default;
-			consider_hover |= state_ == ImGuiNodesState_HoveringNode;
-			consider_hover |= state_ == ImGuiNodesState_HoveringInput;
-			consider_hover |= state_ == ImGuiNodesState_HoveringOutput;
-            consider_hover |= state_ == ImGuiNodesState_HoveringConnection;
-
-			////////////////////////////////////////////////////////////////////////////////
-
-			if (hovered_node && consider_hover)
-			{
-				element_input_ = NULL;
-				element_output_ = NULL;
-
-				for (int input_idx = 0; input_idx < hovered_node->inputs_.size(); ++input_idx)
-				{
-					if (hovered_node->inputs_[input_idx]->state_ & ImGuiNodesConnectorStateFlag_Hovered)
-					{
-						element_input_ = hovered_node->inputs_[input_idx];
-						state_ = ImGuiNodesState_HoveringInput;
-						break;
-					}
-				}						
-				
-				for (int output_idx = 0; output_idx < hovered_node->outputs_.size(); ++output_idx)
-				{
-					if (hovered_node->outputs_[output_idx]->state_ & ImGuiNodesConnectorStateFlag_Hovered)
-					{
-						element_output_ = hovered_node->outputs_[output_idx];
-						state_ = ImGuiNodesState_HoveringOutput;
-						break;
-					}
-				}					
-
-				if (!element_input_ && !element_output_)
-					state_ = ImGuiNodesState_HoveringNode;	
+			// Update position from LayoutEngine (source of truth for both layout and drag)
+			if (layoutEngine->HasNodePosition(dataNode.id)) {
+				ImVec2 layoutPos = layoutEngine->GetNodePosition(dataNode.id);
+				ImVec2 delta = layoutPos - it->second->area_node_.Min;
+				if (delta.x != 0.0f || delta.y != 0.0f) {
+					it->second->TranslateNode(delta);
+				}
 			}
 
-			////////////////////////////////////////////////////////////////////////////////
-
-            if (state_ == ImGuiNodesState_DraggingInput)
-			{
-				element_output_ = NULL;
-			
-				if (hovered_node)
-					for (int output_idx = 0; output_idx < hovered_node->outputs_.size(); ++output_idx)
-					{
-						ImGuiNodesConnectorState state = hovered_node->outputs_[output_idx]->state_;
-
-						if (state & ImGuiNodesConnectorStateFlag_Hovered && state & ImGuiNodesConnectorStateFlag_Consider)
-							element_output_ = hovered_node->outputs_[output_idx];
-					}
-			}
-			
-            if (state_ == ImGuiNodesState_DraggingOutput)
-			{
-				element_input_ = NULL;
-			
-				if (hovered_node)
-					for (int input_idx = 0; input_idx < hovered_node->inputs_.size(); ++input_idx)
-					{
-						ImGuiNodesConnectorState state = hovered_node->inputs_[input_idx]->state_;
-
-						if (state & ImGuiNodesConnectorStateFlag_Hovered && state & ImGuiNodesConnectorStateFlag_Consider)
-							element_input_ = hovered_node->inputs_[input_idx];
-					}
-			}
-
-			////////////////////////////////////////////////////////////////////////////////
-
-			if (consider_hover)
-			{
-				element_node_ = hovered_node;
-                // we can only hover a connection if we're in ImGuiNodesState_Default
-                hovered_conn = UpdateConnectionsFromCanvas();
-
-				if (!hovered_node)
-                {
-                    if ( hovered_conn )
-                    {
-                        state_ = ImGuiNodesState_HoveringConnection;
-                        element_conn_ = hovered_conn;
-                    }
-                    else
-                        state_ = ImGuiNodesState_Default;
-                }
-            }
-		}		
-
-		////////////////////////////////////////////////////////////////////////////////
-
-		if (ImGui::IsMouseDoubleClicked(0))
-		{
-			switch (state_)
-			{
-				case ImGuiNodesState_Default:
-				{
-					for (int node_idx = 0; node_idx < nodes_.size(); ++node_idx)
-						nodes_[node_idx]->state_ &= ~(ImGuiNodesNodeStateFlag_Selected | ImGuiNodesNodeStateFlag_Marked | ImGuiNodesNodeStateFlag_Hovered);
-				} break;
-
-				case ImGuiNodesState_HoveringInput:
-				case ImGuiNodesState_HoveringOutput:
-				case ImGuiNodesState_HoveringNode:
-				{
-					if (element_node_->state_ & ImGuiNodesNodeStateFlag_Collapsed)
-					{					
-						element_node_->state_ &= ~ImGuiNodesNodeStateFlag_Collapsed;
-						element_node_->area_node_.Max.y += element_node_->body_height_;
-						element_node_->TranslateNode(ImVec2(0.0f, element_node_->body_height_ * -0.5f));
-					}
-					else
-					{
-						element_node_->state_ |= ImGuiNodesNodeStateFlag_Collapsed;
-						element_node_->area_node_.Max.y -= element_node_->body_height_;
-						element_node_->TranslateNode(ImVec2(0.0f, element_node_->body_height_ * 0.5f));
-					}
-
-                    state_ = ImGuiNodesState_Dragging;
-				} break;
-                case ImGuiNodesState_HoveringConnection:
-                {
-                    // Delete connection
-                    element_conn_->input->connections_--;
-                    element_conn_->output->connections_--;
-                    nodes_connections_.erase(element_conn_);
-                    element_conn_ = NULL;
-                } break;
-			}
-			return;
+			return it->second;  // Return cached object
 		}
 
-		if (ImGui::IsMouseClicked(0))
-		{
-			switch (state_)
-			{				
-				case ImGuiNodesState_HoveringNode:
-				{
-					if (io.KeyCtrl)
-						element_node_->state_ ^= ImGuiNodesNodeStateFlag_Selected;
-					if (io.KeyShift)
-						element_node_->state_ |= ImGuiNodesNodeStateFlag_Selected;
+		// Create new NodeView from relevant dataNode data
+		NodeViewDesc desc = {};
 
-                    state_ = ImGuiNodesState_Dragging;
-					return;
-				}
+		strncpy(desc.name_, dataNode.name.c_str(), ImGuiNodesNamesMaxLen - 1);
+		desc.name_[ImGuiNodesNamesMaxLen - 1] = '\0';
+		//desc.type_ = NodeType_Generic;  //When we introduce node types, use this
 
-				case ImGuiNodesState_HoveringInput:
-				{
-                    state_ = ImGuiNodesState_DraggingInput;
-					return;
-				}
-
-				case ImGuiNodesState_HoveringOutput:
-				{
-                    state_ = ImGuiNodesState_DraggingOutput;
-					return;
-				}
-			}
-
-			return;
+		// Map inputs
+		for (size_t i = 0; i < dataNode.inputs.size() && i < ImGuiNodesConnectionsMaxNumber; i++) {
+			strncpy(desc.inputs_[i].name_, dataNode.inputs[i].name.c_str(), 31);
+			desc.inputs_[i].name_[31] = '\0';
+			desc.inputs_[i].type_ = MapPortTypeToConnectorType(dataNode.inputs[i].type);
 		}
 
-		if (ImGui::IsMouseDragging(0))
-		{
-			switch (state_)
-			{
-				case ImGuiNodesState_Default:
-				{
-					ImRect canvas(pos_, pos_ + size_);
-					if (!canvas.Contains(mouse_))
-						return;
-
-					ImVec2 pos = mouse_ - ImGui::GetMouseDragDelta(0);
-					area_ = ImRect(pos, pos);
-
-					if (!io.KeyShift)
-						for (int node_idx = 0; node_idx < nodes_.size(); ++node_idx)
-							nodes_[node_idx]->state_ &= ~(ImGuiNodesNodeStateFlag_Selected | ImGuiNodesNodeStateFlag_Marked);
-
-					state_ = ImGuiNodesState_Selecting;
-					return;
-				}
-
-				case ImGuiNodesState_Selecting:
-				{
-					ImVec2 pos = mouse_ - ImGui::GetMouseDragDelta(0);
-
-					area_.Min = ImMin(pos, mouse_);
-					area_.Max = ImMax(pos, mouse_);
-
-					return;
-				}
-
-                case ImGuiNodesState_Dragging:
-				{
-					if (!(element_node_->state_ & ImGuiNodesNodeStateFlag_Selected))
-						element_node_->TranslateNode(io.MouseDelta / scale_, false);
-					else
-						for (int node_idx = 0; node_idx < nodes_.size(); ++node_idx)
-							nodes_[node_idx]->TranslateNode(io.MouseDelta / scale_, true);
-
-					return;
-				}
-
-                case ImGuiNodesState_DraggingInput:
-				{
-					ImVec2 offset = pos_ + scroll_;
-
-					ImVec2 p1 = offset + (element_input_->pos_ * scale_);
-					ImVec2 p2 = p1 + (ImVec2(-50.0f, 0.0f) * scale_);
-
-					ImVec2 p4 = element_output_ ? (offset + (element_output_->pos_ * scale_)) : mouse_;
-					ImVec2 p3 = p4 + (ImVec2(+50.0f, 0.0f) * scale_);
-
-					ImGui::GetWindowDrawList()->AddBezierCubic(p1, p2, p3, p4, ImColor(0.0f, 1.0f, 0.0f, 1.0f), 2.0f * scale_);
-
-					return;
-				}
-
-                case ImGuiNodesState_DraggingOutput:
-				{
-					ImVec2 offset = pos_ + scroll_;
-
-					ImVec2 p1 = offset + (element_output_->pos_ * scale_);
-					ImVec2 p2 = p1 + (ImVec2(+50.0f, 0.0f) * scale_);
-
-					ImVec2 p4 = element_input_ ? (offset + (element_input_->pos_ * scale_)) : mouse_;
-					ImVec2 p3 = p4 + (ImVec2(-50.0f, 0.0f) * scale_);
-
-					ImGui::GetWindowDrawList()->AddBezierCubic(p1, p2, p3, p4, ImColor(0.0f, 1.0f, 0.0f, 1.0f), 2.0f * scale_);
-
-					return;
-				}
-			}
-
-			return;
+		// Map outputs
+		for (size_t i = 0; i < dataNode.outputs.size() && i < ImGuiNodesConnectionsMaxNumber; i++) {
+			strncpy(desc.outputs_[i].name_, dataNode.outputs[i].name.c_str(), 31);
+			desc.outputs_[i].name_[31] = '\0';
+			desc.outputs_[i].type_ = MapPortTypeToConnectorType(dataNode.outputs[i].type);
 		}
 
-		if (ImGui::IsMouseReleased(0))
-		{
-			switch (state_)
-			{
-				case ImGuiNodesState_Selecting:
-				{
-					area_ = ImRect();
+		NodeView* viewNode = CreateNodeFromDesc(&desc, position);
+		// Note: viewNode->name_ already set by CreateNodeFromDesc (points to desc.name_)
+		// Do NOT reassign here to dataNode.name.c_str() - that would create a dangling pointer!
+		viewNode->nodeId = dataNode.id;
 
-					for (int node_idx = 0; node_idx < nodes_.size(); ++node_idx)
-						if (nodes_[node_idx]->state_ & ImGuiNodesNodeStateFlag_Marked)
-						{
-							nodes_[node_idx]->state_ |= ImGuiNodesNodeStateFlag_Selected;
-							nodes_[node_idx]->state_ &= ~ImGuiNodesNodeStateFlag_Marked;
-						}
+		// Copy hierarchy state for expand/collapse indicator
+		viewNode->isExpandable = dataNode.isExpandable;
+		viewNode->isExpanded = layoutEngine->IsExpanded(dataNode.id);
 
-					state_ = ImGuiNodesState_Default;
-					return;
-				}
+		// Apply dynamic size from LayoutEngine by rebuilding geometry
+		ImVec2 calculatedSize = layoutEngine->GetNodeSize(dataNode.id);
 
-                case ImGuiNodesState_Dragging:
-				{
-					state_ = ImGuiNodesState_HoveringNode;
-					return;
-				}
+		// Calculate current input/output sizes
+		ImVec2 inputsSize(0, 0);
+		ImVec2 outputsSize(0, 0);
+		for (const auto* input : viewNode->inputs_) {
+			inputsSize.x = ImMax(inputsSize.x, input->area_input_.GetWidth());
+			inputsSize.y += input->area_input_.GetHeight();
+		}
+		for (const auto* output : viewNode->outputs_) {
+			outputsSize.x = ImMax(outputsSize.x, output->area_output_.GetWidth());
+			outputsSize.y += output->area_output_.GetHeight();
+		}
 
-                case ImGuiNodesState_DraggingInput:
-                case ImGuiNodesState_DraggingOutput:
-				{
-					if (element_input_ && element_output_)
-					{
-                        // prevent duplicate
-                        if ( findConnection(element_input_, element_output_) == NULL )
-                        {
-                            ImGuiNodesConnectionPair conn; // = ImGuiNodesConnectionPair();
-                            conn.input = element_input_;
-                            conn.output = element_output_;
-                            conn.input->connections_++;
-                            conn.output->connections_++;
-                            conn.state = ImGuiNodesConnectionStateFlag_Default;
-                            nodes_connections_.push_back(conn);
-                        }
-                        // Trigger new connection!!!
-					}
+		// Force the node to be EXACTLY the width LayoutEngine calculated
+		// BuildNodeGeometry calculates: width = inputsSize.x + outputsSize.x + separator
+		// We need: finalWidth = desiredWidth
+		// So: inputsSize.x + outputsSize.x = desiredWidth - separator
+		float separator = ImGuiNodesHSeparation * viewNode->area_name_.GetHeight();
+		float desiredWidth = calculatedSize.x;
+		float desiredIOWidth = desiredWidth - separator;
 
-					state_ = ImGuiNodesState_Default;
-					return;
-				}
-			}
+		// Scale inputs and outputs proportionally to fill desired width
+		float currentIOWidth = inputsSize.x + outputsSize.x;
+		if (currentIOWidth > 0) {
+			float scale = desiredIOWidth / currentIOWidth;
+			inputsSize.x *= scale;
+			outputsSize.x *= scale;
+		} else {
+			// No inputs/outputs - split width evenly
+			inputsSize.x = desiredIOWidth * 0.5f;
+			outputsSize.x = desiredIOWidth * 0.5f;
+		}
 
-			return;
+		// Reset area_name_ to origin before rebuilding (BuildNodeGeometry uses relative Translate)
+		ImVec2 nameSize = viewNode->area_name_.GetSize();
+		viewNode->area_name_.Min = ImVec2(0.0f, 0.0f);
+		viewNode->area_name_.Max = nameSize;
+
+		// Rebuild geometry with adjusted dimensions
+		viewNode->BuildNodeGeometry(inputsSize, outputsSize);
+		viewNode->TranslateNode(position);
+
+		nodeViewCache_[dataNode.id] = viewNode;
+		return viewNode;
+	}
+
+	// Helper to map DataModel PortType to ImGui ConnectorType
+	ImGuiNodesConnectorType GraphView::MapPortTypeToConnectorType(GraphData::PortType portType) {
+		switch (portType) {
+		case GraphData::PortType::INT: return ImGuiNodesConnectorType_Int;
+		case GraphData::PortType::FLOAT: return ImGuiNodesConnectorType_Float;
+		case GraphData::PortType::BOOL: return ImGuiNodesConnectorType_Bool;
+		default: return ImGuiNodesConnectorType_Generic;
 		}
 	}
 
-	void ImGuiNodes::ProcessNodes()
+	// Builds connection cache from DataModel to avoid 2M map lookups per frame
+	// Includes connection substitution for expanded nodes (port mapping)
+	void GraphView::BuildConnectionCache() {
+		nodes_connections_.clear();
+		connection_lookup_.clear();
+
+		// Build cached connections from DataModel with substitution
+		for (const auto& conn : dataModel->GetConnections()) {
+			int actualSrcNodeId = conn.sourceNodeId;
+			int actualSrcPort = conn.sourcePortIndex;
+			int actualDstNodeId = conn.targetNodeId;
+			int actualDstPort = conn.targetPortIndex;
+
+			// Substitute source if parent is expanded
+			if (layoutEngine->IsExpanded(conn.sourceNodeId)) {
+				const GraphData::Node* child = dataModel->FindChildProvidingOutputPort(
+					conn.sourceNodeId, conn.sourcePortIndex);
+
+				if (!child) continue;  // No child provides this port = hidden connection
+
+				actualSrcNodeId = child->id;
+				actualSrcPort = dataModel->FindChildPortIndex(child->parentOutputPortMap, conn.sourcePortIndex);
+
+				if (actualSrcPort < 0) continue;  // Port mapping failed
+			}
+
+			// Substitute target if parent is expanded
+			if (layoutEngine->IsExpanded(conn.targetNodeId)) {
+				const GraphData::Node* child = dataModel->FindChildAcceptingInputPort(
+					conn.targetNodeId, conn.targetPortIndex);
+
+				if (!child) continue;  // No child accepts this port = hidden connection
+
+				actualDstNodeId = child->id;
+				actualDstPort = dataModel->FindChildPortIndex(child->parentInputPortMap, conn.targetPortIndex);
+
+				if (actualDstPort < 0) continue;  // Port mapping failed
+			}
+
+			// Look up cached NodeView objects for actual (substituted) nodes
+			auto srcIt = nodeViewCache_.find(actualSrcNodeId);
+			auto dstIt = nodeViewCache_.find(actualDstNodeId);
+
+			// Skip if either node not in cache (not active)
+			if (srcIt == nodeViewCache_.end() || dstIt == nodeViewCache_.end())
+				continue;
+
+			NodeView* srcView = srcIt->second;
+			NodeView* dstView = dstIt->second;
+
+			// Validate port indices
+			if (actualSrcPort >= srcView->outputs_.size() ||
+				actualDstPort >= dstView->inputs_.size())
+				continue;
+
+			// Build connection pair with cached pointers
+			NodesConnectionPair connPair;
+			connPair.output_node = srcView;
+			connPair.output = srcView->outputs_[actualSrcPort];
+			connPair.input_node = dstView;
+			connPair.input = dstView->inputs_[actualDstPort];
+			connPair.state = ImGuiNodesConnectionStateFlag_Default;
+
+			nodes_connections_.push_back(connPair);
+			connection_lookup_[{connPair.input, connPair.output}] =
+				&nodes_connections_.back();
+		}
+	}
+
+	void GraphView::ProcessNodes()
 	{
 		ImDrawList* draw_list = ImGui::GetWindowDrawList();
-		ImVec2 offset = pos_ + scroll_;
+		ImVec2 offset = pos_ + world_shift_;
 
 		////////////////////////////////////////////////////////////////////////////////
 
 		ImGui::SetWindowFontScale(scale_);
 
-        for ( int conn_idx = 0; conn_idx < nodes_connections_.size(); ++conn_idx )
+		// Check if culling is enabled (culling_rect_ has non-zero area)
+		bool use_culling = (culling_rect_.GetWidth() > 0.0f && culling_rect_.GetHeight() > 0.0f);
+
+		int nodes_culled = 0;
+		int nodes_rendered = 0;
+
+		// Track expanded parent nodes to draw boundaries
+		std::vector<int> expandedParentIds;
+
+		// First pass: Render active nodes (root + expanded children)
+		std::vector<const GraphData::Node*> activeNodes = layoutEngine->GetActiveNodes(*dataModel);
+		for (const GraphData::Node* dataNode : activeNodes)
+		{
+			// Get position + size from LayoutEngine
+			ImVec2 pos = layoutEngine->GetNodePosition(dataNode->id);
+
+			NodeView* viewNode = GetNodeView(*dataNode, pos);
+
+			// Track if this node's parent is expanded (to draw boundary later)
+			if (dataNode->parentId != -1 && layoutEngine->IsExpanded(dataNode->parentId)) {
+				// Check if we've already added this parent
+				if (std::find(expandedParentIds.begin(), expandedParentIds.end(), dataNode->parentId) == expandedParentIds.end()) {
+					expandedParentIds.push_back(dataNode->parentId);
+				}
+			}
+
+			// culling world space nodes out if outside of tile space
+			if (use_culling && !culling_rect_.Overlaps(viewNode->area_node_)) {
+				nodes_culled++;
+				continue;
+			}
+			nodes_rendered++;
+			viewNode->DrawNode(draw_list, offset, scale_);
+		}
+
+		// Draw subgraph boundaries for expanded parents (found in first pass)
+		for (int parentId : expandedParentIds) {
+			const GraphData::Node* parent = dataModel->GetNode(parentId);
+			if (!parent) continue;
+
+			// Calculate bounding box of all children
+			ImVec2 min(FLT_MAX, FLT_MAX);
+			ImVec2 max(-FLT_MAX, -FLT_MAX);
+
+			for (int childId : parent->childNodeIds) {
+				ImRect childBounds = layoutEngine->GetNodeBounds(childId);
+				if (childBounds.GetWidth() > 0) {  // Valid bounds
+					min.x = ImMin(min.x, childBounds.Min.x);
+					min.y = ImMin(min.y, childBounds.Min.y);
+					max.x = ImMax(max.x, childBounds.Max.x);
+					max.y = ImMax(max.y, childBounds.Max.y);
+				}
+			}
+
+			// Add padding around subgraph
+			float padding = 20.0f;
+			min.x -= padding;
+			min.y -= padding;
+			max.x += padding;
+			max.y += padding;
+
+			// Transform to screen space
+			ImVec2 screenMin = (min * scale_) + offset;
+			ImVec2 screenMax = (max * scale_) + offset;
+
+			// Draw dark blue boundary with some transparency
+			draw_list->AddRect(screenMin, screenMax,
+				ImColor(0.2f, 0.3f, 0.8f, 0.6f), 0.0f, 0, 3.0f * scale_);
+
+			// Draw filled rect with low alpha for visual grouping
+			draw_list->AddRectFilled(screenMin, screenMax,
+				ImColor(0.2f, 0.3f, 0.8f, 0.1f));
+		}
+
+        // Second pass: Render connections (now that all NodeViews exist)
+        // Build connection cache if needed (avoids 2M map lookups per frame)
+        if (!connectionCacheValid_) {
+            BuildConnectionCache();
+        }
+
+        // Render connections from cached array (fast!)
+        for (const auto& conn : nodes_connections_)
         {
-            ImGuiNodesConnectionPair conn = nodes_connections_[conn_idx];
+            // Cull connections: skip if both endpoints outside culling rect
+            if (use_culling)
+            {
+                bool input_visible = culling_rect_.Contains(conn.input->pos_);
+                bool output_visible = culling_rect_.Contains(conn.output->pos_);
+                if (!input_visible && !output_visible)
+                    continue;
+            }
+
             ImVec2 p1 = offset + (conn.input->pos_ * scale_);
             ImVec2 p2 = p1 + (ImVec2(-50.0f, 0.0f) * scale_);
 
             ImVec2 p4 = offset + (conn.output->pos_ * scale_);
             ImVec2 p3 = p4 + (ImVec2(+50.0f, 0.0f) * scale_);
 
-            if ( conn.state == ImGuiNodesConnectionStateFlag_Hovered )
+            // Draw connection with state-based color
+            if (conn.state == ImGuiNodesConnectionStateFlag_Hovered)
                 draw_list->AddBezierCubic(p1, p2, p3, p4, ImColor(1.0f, 0.7f, 0.0f, 1.0f), 2.0f * scale_);
             else
                 draw_list->AddBezierCubic(p1, p2, p3, p4, ImColor(1.0f, 1.0f, 1.0f, 1.0f), 2.0f * scale_);
         }
 
-		for (int node_idx = 0; node_idx < nodes_.size(); ++node_idx)
-			nodes_[node_idx]->DrawNode(draw_list, offset, scale_);
+		//DELETE ME
+		//for (int node_idx = 0; node_idx < nodes_.size(); ++node_idx)
+		//{
+		//	NodeView* node = nodes_[node_idx];
+		//
+		//	// Cull nodes: skip if node is outside the culling rect
+		//	if (use_culling && !culling_rect_.Overlaps(node->area_node_))
+		//	{
+		//		nodes_culled++;
+		//		continue;
+		//	}
+		//
+		//	node->DrawNode(draw_list, offset, scale_);
+		//}
+
+#ifndef NDEBUG
+		if (use_culling && nodes_culled > 0)
+		{
+			// Debug: print culling stats (only first time to avoid spam)
+			static int debug_count = 0;
+			if (debug_count++ < 10)
+			{
+				printf("    Culling: rendered %d nodes, culled %d nodes (culling rect: %.0f,%.0f-%.0f,%.0f)\n",
+					   nodes_rendered, nodes_culled,
+					   culling_rect_.Min.x, culling_rect_.Min.y,
+					   culling_rect_.Max.x, culling_rect_.Max.y);
+			}
+		}
+#endif
 
 		ImGui::SetWindowFontScale(1.0f);
 
@@ -723,9 +468,10 @@ namespace ImGui
 
 		////////////////////////////////////////////////////////////////////////////////
 
+
 		ImGui::SetCursorPos(ImVec2(0.0f, 0.0f));
 		ImGui::NewLine();
-		
+
 		switch (state_)
 		{
 			case ImGuiNodesState_Default: ImGui::Text("ImGuiNodesState_Default"); break;
@@ -745,7 +491,7 @@ namespace ImGui
 		ImGui::Text("Position: %.2f, %.2f", pos_.x, pos_.y);
 		ImGui::Text("Size: %.2f, %.2f", size_.x, size_.y);
 		ImGui::Text("Mouse: %.2f, %.2f", mouse_.x, mouse_.y);
-		ImGui::Text("Scroll: %.2f, %.2f", scroll_.x, scroll_.y);
+		ImGui::Text("Scroll: %.2f, %.2f", world_shift_.x, world_shift_.y);
 		ImGui::Text("Scale: %.2f", scale_);
 
 		ImGui::NewLine();
@@ -757,10 +503,11 @@ namespace ImGui
 		if (element_output_)
 			ImGui::Text("Element_output: %s", element_output_->name_);
 
+
 		////////////////////////////////////////////////////////////////////////////////
 	}
 
-	void ImGuiNodes::ProcessContextMenu()
+	void GraphView::ProcessContextMenu()
 	{
 		ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8, 8));
 
@@ -769,8 +516,13 @@ namespace ImGui
 			for (int node_idx = 0; node_idx < nodes_desc_.size(); ++node_idx)
 				if (ImGui::MenuItem(nodes_desc_[node_idx].name_))
 				{
-					ImGuiNodesNode* node = CreateNodeFromDesc(&nodes_desc_[node_idx], (mouse_ - scroll_ - pos_) / scale_);
-					nodes_.push_back(node);
+					//New way to add nodes (will have no connections!): (layout engine decides pos)
+					// GraphData::Node newNode(nextId, "NewNode");
+					//dataModel->AddNode(newNode);
+
+					//Old way to make nodes:
+					//NodeView* node = CreateNodeFromDesc(&nodes_desc_[node_idx], (mouse_ - world_shift_ - pos_) / scale_);
+					//nodes_.push_back(node);
 				}
 
 			ImGui::EndPopup();
@@ -778,4 +530,153 @@ namespace ImGui
 
 		ImGui::PopStyleVar();
 	}
+
+	////////////////////////////////////////////////////////////////////////////////
+	// High-level rendering methods
+	////////////////////////////////////////////////////////////////////////////////
+
+	void GraphView::RenderToTile(Tile* tile)
+{
+	// Set up tile rendering context
+	pos_ = ImVec2(0, 0);
+	world_shift_ = -tile->worldBounds.Min;
+	scale_ = 1.0f;
+	culling_rect_ = tile->worldBounds;
+
+	// Render nodes to tile FBO
+	ProcessNodes();
+	ProcessContextMenu();
 }
+
+void GraphView::RenderInteractive(ImVec2 windowPos, ImVec2 cameraOffset, float cameraZoom)
+{
+	// Set up interactive rendering context
+	pos_ = windowPos;
+	world_shift_ = -cameraOffset;
+	scale_ = cameraZoom;
+	culling_rect_ = ImRect();  // No culling, or could set to viewport bounds
+
+	// Update mouse state for interaction helpers
+	mouse_ = ImGui::GetMousePos();
+	size_ = ImGui::GetContentRegionAvail();
+
+	// Render nodes to screen
+	ProcessNodes();
+	ProcessContextMenu();
+}
+
+void GraphView::RenderMinimap(ImRect minimapArea, ImVec2 worldSize)
+{
+	// Set up minimap rendering context
+	pos_ = minimapArea.Min;
+	world_shift_ = ImVec2(0, 0);  // Show from world origin
+	scale_ = minimapArea.GetWidth() / worldSize.x;  // Fit world to minimap
+	culling_rect_ = ImRect();  // Show everything
+
+	// Render nodes to minimap (could skip connections for clarity)
+	ProcessNodes();
+}
+
+////////////////////////////////////////////////////////////////////////////////
+// Interaction helpers (called from main.cpp)
+////////////////////////////////////////////////////////////////////////////////
+
+NodeView* GraphView::GetNodeAt(ImVec2 worldPos)
+{
+	//Search cached nodes in reverse order (last inserted = drawn on top)
+	//This way top-most (last drawn) node will be selected when multiple nodes overlap
+	for (auto it = nodeViewCache_.rbegin(); it != nodeViewCache_.rend(); ++it)
+	{
+		NodeView* node = it->second;
+		if (node->area_node_.Contains(worldPos))
+		{
+			return node;
+		}
+	}
+	return nullptr;
+}
+
+int GraphView::GetExpandedSubgraphAt(ImVec2 worldPos)
+{
+	// Check if worldPos is inside any expanded subgraph boundary
+	for (size_t i = 0; i < dataModel->GetNodeCount(); i++) {
+		const GraphData::Node* node = dataModel->GetNode(i);
+		if (!node) continue;
+
+		// Check if this node is expanded
+		if (layoutEngine->IsExpanded(node->id) && node->isExpandable) {
+			// Calculate bounding box of all children (same logic as rendering)
+			ImVec2 min(FLT_MAX, FLT_MAX);
+			ImVec2 max(-FLT_MAX, -FLT_MAX);
+
+			for (int childId : node->childNodeIds) {
+				ImRect childBounds = layoutEngine->GetNodeBounds(childId);
+				if (childBounds.GetWidth() > 0) {
+					min.x = ImMin(min.x, childBounds.Min.x);
+					min.y = ImMin(min.y, childBounds.Min.y);
+					max.x = ImMax(max.x, childBounds.Max.x);
+					max.y = ImMax(max.y, childBounds.Max.y);
+				}
+			}
+
+			// Add padding (same as rendering)
+			float padding = 20.0f;
+			min.x -= padding;
+			min.y -= padding;
+			max.x += padding;
+			max.y += padding;
+
+			// Check if worldPos is inside boundary
+			ImRect boundary(min, max);
+			if (boundary.Contains(worldPos)) {
+				return node->id;  // Return parent ID
+			}
+		}
+	}
+
+	return -1;  // Not clicked on any subgraph boundary
+}
+
+void GraphView::SelectNode(NodeView* node, bool addToSelection)
+{
+	if (!node) return;
+
+	if (!addToSelection)
+	{
+		// Clear existing selection from all cached nodes
+		for (auto& pair : nodeViewCache_)
+		{
+			pair.second->state_ &= ~NodeStateFlag_Selected;
+		}
+	}
+
+	// Select the node
+	node->state_ |= NodeStateFlag_Selected;
+}
+
+void GraphView::ClearSelection()
+{
+	for (auto& pair : nodeViewCache_)
+	{
+		pair.second->state_ &= ~NodeStateFlag_Selected;
+	}
+}
+
+void GraphView::DragSelectedNodes(ImVec2 worldDelta)
+{
+	for (auto& pair : nodeViewCache_)
+	{
+		NodeView* node = pair.second;
+		if (node->state_ & NodeStateFlag_Selected)
+		{
+			node->TranslateNode(worldDelta, false);
+
+			// Update LayoutEngine position (make it the source of truth)
+			if (layoutEngine) {
+				layoutEngine->nodePositions_[node->nodeId] = node->area_node_.Min;
+			}
+		}
+	}
+}
+
+}  // namespace ImGui

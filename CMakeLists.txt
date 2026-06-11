@@ -14,10 +14,18 @@ set(IMGUI_SOURCES
     imgui/backends/imgui_impl_opengl3.cpp
 )
 
-# Add your main source file
+# Add your main source files
 set(SOURCES
     main.cpp
     main_nodegraph.cpp
+    TileCache.cpp
+    TileCache.h
+    nodes.cpp
+    nodes.h
+    DataModel.cpp
+    DataModel.h
+    LayoutEngine.cpp
+    LayoutEngine.h
     ${IMGUI_SOURCES}
 )
 
