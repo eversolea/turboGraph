@@ -11,6 +11,7 @@
 
 // Forward declarations
 struct Tile;
+class GPURenderer;
 
 namespace ImGui
 {
@@ -444,6 +445,10 @@ namespace ImGui
 		GraphData::DataModel* dataModel;
 		LayoutEngine* layoutEngine;
 
+		// GPU rendering support
+		GPURenderer* gpuRenderer_ = nullptr;  // Optional GPU renderer (set via SetGPURenderer)
+		bool useGPURendering_ = false;        // Toggle: false = CPU (ImGui), true = GPU (compute shaders)
+
 		////////////////////////////////////////////////////////////////////////////////
 
 		ImVec2 mouse_;
@@ -530,6 +535,22 @@ namespace ImGui
 		void SetLayoutengine(LayoutEngine* LayoutEngine)
 		{
 			layoutEngine = LayoutEngine;
+		}
+
+		// GPU rendering control
+		void SetGPURenderer(GPURenderer* renderer)
+		{
+			gpuRenderer_ = renderer;
+		}
+
+		void SetGPURendering(bool enabled)
+		{
+			useGPURendering_ = enabled;
+		}
+
+		bool IsUsingGPURendering() const
+		{
+			return useGPURendering_ && gpuRenderer_ != nullptr;
 		}
 
 		// Cache of computed geometry values (connector positions, text metrics, bounding boxes) for all nodes

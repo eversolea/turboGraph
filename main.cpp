@@ -1,6 +1,6 @@
 
 #define IMGUI_DEFINE_MATH_OPERATORS
-#define debug 1  // Enable debug features
+#define debug 0  // Enable debug features
 
 #include <imgui.h>
 #include <imgui_impl_sdl2.h>
@@ -25,6 +25,8 @@
 #include <algorithm>
 #include "TileCache.h"
 #include "nodes.h" //Also includes DataMOdel.h and LayoutEngine.h
+#include "GLFunctions.h"
+#include "GPURenderer.h"
 
 #ifdef _WIN32
 #include <psapi.h>
@@ -296,20 +298,15 @@ int main(int, char**)
     ImGui_ImplSDL2_InitForOpenGL(window, gl_context);
     ImGui_ImplOpenGL3_Init(glsl_version);
 
-    // Get opengl methods beyond opengl 1.0 that we need 
-    typedef void (*PFNGLGENFRAMEBUFFERSPROC)(GLsizei, GLuint*);
-    typedef void (*PFNGLBINDFRAMEBUFFERPROC)(GLenum, GLuint);
-    typedef void (*PFNGLFRAMEBUFFERTEXTURE2DPROC)(GLenum, GLenum, GLenum, GLuint, GLint);
-    typedef GLenum(*PFNGLCHECKFRAMEBUFFERSTATUSPROC)(GLenum);
-
-    auto glGenFramebuffers = (PFNGLGENFRAMEBUFFERSPROC)SDL_GL_GetProcAddress("glGenFramebuffers");
-    auto glBindFramebuffer = (PFNGLBINDFRAMEBUFFERPROC)SDL_GL_GetProcAddress("glBindFramebuffer");
-    auto glFramebufferTexture2D = (PFNGLFRAMEBUFFERTEXTURE2DPROC)SDL_GL_GetProcAddress("glFramebufferTexture2D");
-    auto glCheckFramebufferStatus = (PFNGLCHECKFRAMEBUFFERSTATUSPROC)SDL_GL_GetProcAddress("glCheckFramebufferStatus");
+    // Load OpenGL extension functions (centralized in GLFunctions.h)
+    if (!InitializeGLFunctions()) {
+        printf("ERROR: Failed to initialize OpenGL functions\n");
+        return -1;
+    }
 
     // Setup Tile Cache for rendering (The Tile Cache keeps track of FBO tiles that make up the whole world space)
     TileCache tileCache;
-    tileCache.Initialize(SDL_GL_GetProcAddress);
+    tileCache.Initialize();
 
     // Graph View world space dimensions (calculated from node bounds later)
     int width;
@@ -321,6 +318,20 @@ int main(int, char**)
     static GraphData::DataModel* dataModel = nullptr;
     static LayoutEngine* layoutEngine = nullptr;
     static ImGui::GraphView graphView;
+
+    // GPU rendering configuration (set to true to enable GPU-accelerated rendering)
+    bool useGPURendering = false;  // Default: CPU (ImGui) rendering
+    GPURenderer gpuRenderer;
+    if (useGPURendering) {
+        bool gpuAvailable = gpuRenderer.Initialize();
+        if (gpuAvailable) {
+            graphView.SetGPURenderer(&gpuRenderer);
+            graphView.SetGPURendering(true);
+            printf("GPU rendering enabled\n");
+        } else {
+            printf("GPU rendering unavailable (requires OpenGL 4.3+)\n");
+        }
+    }
 
     bool nodeSetup = false;
     bool nodesDirty = true;
@@ -373,9 +384,9 @@ int main(int, char**)
 
             // Step 1: Create data model (simulated backend)
             dataModel = new GraphData::DataModel();
-            dataModel->CreateNodesGrid(200000);  // 1000 nodes, 33 per row
+            //dataModel->CreateNodesGrid(200000);  // 1000 nodes, 33 per row
             //dataModel->CreateTestHierarchy();  // Simple test: 3 roots + 4 children
-            //dataModel->CreateLargeTestHierarchy();  // Larger test: 11 roots + 8 children
+            dataModel->CreateLargeTestHierarchy();  // Larger test: 11 roots + 8 children
 
             // Step 2: Create layout engine and compute positions
             layoutEngine = new LayoutEngine();
@@ -388,8 +399,8 @@ int main(int, char**)
             layoutEngine->SetNodesPerRow(447); //For Grid
 
             // Choose layout algorithm:
-            layoutEngine->ComputeLayout(*dataModel);          // Grid layout (simple, fast)
-            //layoutEngine->ComputeLayoutLayered(*dataModel);  // Layered layout (hierarchical, reduces crossings)
+            //layoutEngine->ComputeLayout(*dataModel);          // Grid layout (simple, fast)
+            layoutEngine->ComputeLayoutLayered(*dataModel);  // Layered layout (hierarchical, reduces crossings)
 
             // Step 3: Set Architecture pointers
             graphView.SetDataModel(dataModel);

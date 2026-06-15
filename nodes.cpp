@@ -1,6 +1,7 @@
 
 #include "nodes.h"
 #include "TileCache.h"
+#include "GPURenderer.h"
 
 namespace ImGui
 {
@@ -402,20 +403,32 @@ namespace ImGui
         // Render connections from cached array (fast!)
         for (const auto& conn : nodes_connections_)
         {
-            // Cull connections: skip if both endpoints outside culling rect
+            // Calculate Bezier control points in world space (before transform)
+            ImVec2 p1_world = conn.input->pos_;
+            ImVec2 p2_world = p1_world + ImVec2(-50.0f, 0.0f);
+            ImVec2 p4_world = conn.output->pos_;
+            ImVec2 p3_world = p4_world + ImVec2(+50.0f, 0.0f);
+
+            // Cull connections: check if edge bounding box overlaps culling rect
             if (use_culling)
             {
-                bool input_visible = culling_rect_.Contains(conn.input->pos_);
-                bool output_visible = culling_rect_.Contains(conn.output->pos_);
-                if (!input_visible && !output_visible)
+                // Calculate bounding box of all 4 Bezier control points
+                ImVec2 edgeMin(ImMin(ImMin(p1_world.x, p2_world.x), ImMin(p3_world.x, p4_world.x)),
+                               ImMin(ImMin(p1_world.y, p2_world.y), ImMin(p3_world.y, p4_world.y)));
+                ImVec2 edgeMax(ImMax(ImMax(p1_world.x, p2_world.x), ImMax(p3_world.x, p4_world.x)),
+                               ImMax(ImMax(p1_world.y, p2_world.y), ImMax(p3_world.y, p4_world.y)));
+                ImRect edgeBounds(edgeMin, edgeMax);
+
+                // Skip if edge bounding box doesn't overlap culling rect
+                if (!culling_rect_.Overlaps(edgeBounds))
                     continue;
             }
 
-            ImVec2 p1 = offset + (conn.input->pos_ * scale_);
-            ImVec2 p2 = p1 + (ImVec2(-50.0f, 0.0f) * scale_);
-
-            ImVec2 p4 = offset + (conn.output->pos_ * scale_);
-            ImVec2 p3 = p4 + (ImVec2(+50.0f, 0.0f) * scale_);
+            // Transform to screen space
+            ImVec2 p1 = offset + (p1_world * scale_);
+            ImVec2 p2 = offset + (p2_world * scale_);
+            ImVec2 p3 = offset + (p3_world * scale_);
+            ImVec2 p4 = offset + (p4_world * scale_);
 
             // Draw connection with state-based color
             if (conn.state == ImGuiNodesConnectionStateFlag_Hovered)
@@ -543,9 +556,18 @@ namespace ImGui
 	scale_ = 1.0f;
 	culling_rect_ = tile->worldBounds;
 
-	// Render nodes to tile FBO
-	ProcessNodes();
-	ProcessContextMenu();
+	// Choose rendering path: GPU or CPU
+	if (useGPURendering_ && gpuRenderer_ && gpuRenderer_->IsSupported()) {
+		// GPU rendering path (OpenGL 4.3+ compute shaders)
+		// TODO: Implement GPU rendering path in Phase 3B
+		// For now, fall back to CPU rendering
+		ProcessNodes();
+		ProcessContextMenu();
+	} else {
+		// CPU rendering path (ImGui draw lists)
+		ProcessNodes();
+		ProcessContextMenu();
+	}
 }
 
 void GraphView::RenderInteractive(ImVec2 windowPos, ImVec2 cameraOffset, float cameraZoom)

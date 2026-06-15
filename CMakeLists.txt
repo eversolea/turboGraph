@@ -26,6 +26,9 @@ set(SOURCES
     DataModel.h
     LayoutEngine.cpp
     LayoutEngine.h
+    GPURenderer.cpp
+    GPURenderer.h
+    GLFunctions.h
     ${IMGUI_SOURCES}
 )
 
@@ -63,6 +66,13 @@ add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
     "${CMAKE_CURRENT_SOURCE_DIR}/sdl2/lib/x64/SDL3.dll"
     $<TARGET_FILE_DIR:${PROJECT_NAME}>
+)
+
+# Copy shader files to build directory
+add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
+    $<TARGET_FILE_DIR:${PROJECT_NAME}>/shaders
 )
 
 # If you use additional dependencies (e.g., OpenGL, GLFW), link them here.

@@ -1,12 +1,12 @@
 #pragma once
 
 #define IMGUI_DEFINE_MATH_OPERATORS
-#define debug 1  // Enable debug features
-#include <SDL_opengl.h>
+#define debug 0  // Enable debug features
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <map>
 #include <vector>
+#include "GLFunctions.h"  // Includes SDL_opengl.h
 
 // Tile structure representing a fixed-size region of the node graph
 struct Tile {
@@ -30,8 +30,8 @@ public:
     TileCache();
     ~TileCache();
 
-    // Initialize OpenGL function pointers
-    void Initialize(void* (*getProcAddress)(const char*));
+    // Verify OpenGL function pointers are loaded
+    void Initialize();
 
     // Get or create tile at grid coordinates (tileX, tileY)
     Tile* GetTile(int tileX, int tileY);
@@ -70,17 +70,4 @@ private:
     int safeTileLimit_;           // Estimated max tiles (fallback for non-Windows)
     float maxOurProcessGB_;       // Our process memory budget (Check 1)
     float totalSystemRAM_GB_;     // System total RAM (for Check 2)
-
-    // OpenGL function pointers (loaded from SDL)
-    typedef void (*PFNGLGENFRAMEBUFFERSPROC)(GLsizei, GLuint*);
-    typedef void (*PFNGLBINDFRAMEBUFFERPROC)(GLenum, GLuint);
-    typedef void (*PFNGLFRAMEBUFFERTEXTURE2DPROC)(GLenum, GLenum, GLenum, GLuint, GLint);
-    typedef GLenum (*PFNGLCHECKFRAMEBUFFERSTATUSPROC)(GLenum);
-    typedef void (*PFNGLDELETEFRAMEBUFFERSPROC)(GLsizei, const GLuint*);
-
-    PFNGLGENFRAMEBUFFERSPROC glGenFramebuffers_;
-    PFNGLBINDFRAMEBUFFERPROC glBindFramebuffer_;
-    PFNGLFRAMEBUFFERTEXTURE2DPROC glFramebufferTexture2D_;
-    PFNGLCHECKFRAMEBUFFERSTATUSPROC glCheckFramebufferStatus_;
-    PFNGLDELETEFRAMEBUFFERSPROC glDeleteFramebuffers_;
 };

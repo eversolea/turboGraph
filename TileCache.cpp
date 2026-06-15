@@ -2,6 +2,7 @@
 #include "TileCache.h"
 #include <imgui_internal.h>
 #include <SDL.h>
+#include <SDL_opengl.h>
 #include <algorithm>
 #include <stdio.h>
 
@@ -23,11 +24,6 @@ TileCache::TileCache()
     : safeTileLimit_(MAX_CACHED_TILES)  // Default to MAX_CACHED_TILES if not set
     , maxOurProcessGB_(0.0f)  // Set via SetMemoryLimits()
     , totalSystemRAM_GB_(0.0f)
-    , glGenFramebuffers_(nullptr)
-    , glBindFramebuffer_(nullptr)
-    , glFramebufferTexture2D_(nullptr)
-    , glCheckFramebufferStatus_(nullptr)
-    , glDeleteFramebuffers_(nullptr)
 {
 }
 
@@ -40,19 +36,19 @@ TileCache::~TileCache() {
     }
 }
 
-void TileCache::Initialize(void* (*getProcAddress)(const char*)) {
-    glGenFramebuffers_ = (PFNGLGENFRAMEBUFFERSPROC)getProcAddress("glGenFramebuffers");
-    glBindFramebuffer_ = (PFNGLBINDFRAMEBUFFERPROC)getProcAddress("glBindFramebuffer");
-    glFramebufferTexture2D_ = (PFNGLFRAMEBUFFERTEXTURE2DPROC)getProcAddress("glFramebufferTexture2D");
-    glCheckFramebufferStatus_ = (PFNGLCHECKFRAMEBUFFERSTATUSPROC)getProcAddress("glCheckFramebufferStatus");
-    glDeleteFramebuffers_ = (PFNGLDELETEFRAMEBUFFERSPROC)getProcAddress("glDeleteFramebuffers");
+void TileCache::Initialize() {
+    // Verify OpenGL functions are loaded (should have been done via InitializeGLFunctions() in main.cpp)
+    if (!glGenFramebuffers || !glBindFramebuffer || !glFramebufferTexture2D || !glCheckFramebufferStatus) {
+        printf("ERROR: TileCache requires OpenGL FBO functions to be loaded\n");
+        printf("       Make sure InitializeGLFunctions() was called before TileCache::Initialize()\n");
+    }
 }
 
 void TileCache::AllocateTile(Tile* tile) {
     if (tile->isAllocated) return;
 
     // Generate FBO and texture
-    glGenFramebuffers_(1, &tile->fbo);
+    glGenFramebuffers(1, &tile->fbo);
     glGenTextures(1, &tile->texture);
 
     // Configure texture
@@ -64,24 +60,24 @@ void TileCache::AllocateTile(Tile* tile) {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 
     // Attach texture to FBO
-    glBindFramebuffer_(GL_FRAMEBUFFER, tile->fbo);
-    glFramebufferTexture2D_(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tile->texture, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, tile->fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, tile->texture, 0);
 
     // Check FBO status
-    GLenum status = glCheckFramebufferStatus_(GL_FRAMEBUFFER);
+    GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
     if (status != GL_FRAMEBUFFER_COMPLETE) {
         printf("ERROR: Tile FBO incomplete! Status: 0x%X (likely GPU out of memory)\n", status);
 
         // Clean up failed resources
-        glBindFramebuffer_(GL_FRAMEBUFFER, 0);
-        glDeleteFramebuffers_(1, &tile->fbo);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glDeleteFramebuffers(1, &tile->fbo);
         glDeleteTextures(1, &tile->texture);
         tile->fbo = 0;
         tile->texture = 0;
         return;  // Don't mark as allocated!
     }
 
-    glBindFramebuffer_(GL_FRAMEBUFFER, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
     tile->isAllocated = true;
     tile->isDirty = true;
@@ -90,7 +86,7 @@ void TileCache::AllocateTile(Tile* tile) {
 void TileCache::FreeTile(Tile* tile) {
     if (!tile->isAllocated) return;
 
-    glDeleteFramebuffers_(1, &tile->fbo);
+    glDeleteFramebuffers(1, &tile->fbo);
     glDeleteTextures(1, &tile->texture);
 
     tile->fbo = 0;
