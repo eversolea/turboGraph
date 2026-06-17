@@ -406,6 +406,15 @@ int main(int, char**)
             graphView.SetDataModel(dataModel);
             graphView.SetLayoutengine(layoutEngine);
 
+            // Step 3.5: Initialize GPU rendering if enabled
+            if (gpuRenderer.Initialize()) {
+                graphView.SetGPURenderer(&gpuRenderer);
+                graphView.SetGPURendering(true);
+                printf("GPU rendering initialized successfully\n");
+            } else {
+                 printf("GPU rendering unavailable, using CPU path\n");
+            }
+
             // Step 4: Get world bounds from layout engine (replaces CalculateNodesBounds)
             ImRect worldBounds = layoutEngine->GetWorldBounds();
             width = (int)worldBounds.GetWidth();
@@ -560,8 +569,13 @@ int main(int, char**)
                 graphView.RenderToTile(tile);
 
                 ImGui::End();
-                ImGui::Render();
-                ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+                ImGui::Render();  // Always call Render() to finalize ImGui frame state
+
+                // Only upload/draw ImGui data for CPU path
+                // GPU path renders directly, doesn't need ImGui's draw data
+                if (!graphView.IsUsingGPURendering()) {
+                    ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+                }
 
                 // Unbind FBO after each tile render
                 glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -607,6 +621,12 @@ int main(int, char**)
         ImVec2 visibleWorldMin = cameraOffset;
         ImVec2 visibleWorldMax = cameraOffset + (ImVec2((float)width, (float)height) / cameraZoom);
 
+        static int frameCount = 0;
+        if (frameCount++ % 60 == 0) {  // Print once per second at 60fps
+            printf("Compositing: %zu visible tiles, camera=(%.0f,%.0f) zoom=%.2f\n",
+                   visibleTiles.size(), cameraOffset.x, cameraOffset.y, cameraZoom);
+        }
+
         for (Tile* tile : visibleTiles) {
             // Transform tile world bounds to screen space
             // screen_pos = (world_pos - cameraOffset) * cameraZoom + windowPos
@@ -643,7 +663,21 @@ int main(int, char**)
         // Create invisible button for input handling
         ImGui::SetCursorScreenPos(windowPos);
         ImGui::InvisibleButton("##canvas", regionAvail);
-     
+
+        // DEBUG: Print world coordinates when clicking
+        if (ImGui::IsItemHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            ImVec2 mousePos = ImGui::GetIO().MousePos;
+            // Convert screen pos to world pos
+            // screen_pos = (world_pos - cameraOffset) * cameraZoom + windowPos
+            // world_pos = (screen_pos - windowPos) / cameraZoom + cameraOffset
+            ImVec2 worldPos;
+            worldPos.x = (mousePos.x - windowPos.x) / cameraZoom + cameraOffset.x;
+            worldPos.y = (mousePos.y - windowPos.y) / cameraZoom + cameraOffset.y;
+            printf("CLICK: screen=(%.0f,%.0f) window=(%.0f,%.0f) world=(%.0f,%.0f) zoom=%.2f camera=(%.0f,%.0f)\n",
+                   mousePos.x, mousePos.y, windowPos.x, windowPos.y,
+                   worldPos.x, worldPos.y, cameraZoom, cameraOffset.x, cameraOffset.y);
+        }
+
         // Handle pan (Right mouse drag)
         if (ImGui::IsItemHovered() && ImGui::IsMouseDragging(ImGuiMouseButton_Right)) {
             ImVec2 mouseDelta = ImGui::GetIO().MouseDelta * 2;

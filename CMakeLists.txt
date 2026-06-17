@@ -68,11 +68,20 @@ add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
     $<TARGET_FILE_DIR:${PROJECT_NAME}>
 )
 
-# Copy shader files to build directory
+# Copy shader files to build directory (for running from Visual Studio)
+add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
+    "${CMAKE_BINARY_DIR}/shaders"
+    COMMENT "Copying shaders to build directory"
+)
+
+# Also copy to executable directory (for running .exe directly)
 add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
     $<TARGET_FILE_DIR:${PROJECT_NAME}>/shaders
+    COMMENT "Copying shaders to executable directory"
 )
 
 # If you use additional dependencies (e.g., OpenGL, GLFW), link them here.

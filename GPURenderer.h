@@ -1,0 +1,94 @@
+#pragma once
+
+#include <SDL.h>
+#if defined(IMGUI_IMPL_OPENGL_ES2)
+#include <SDL_opengles2.h>
+#else
+#include <SDL_opengl.h>
+#endif
+#include <imgui.h>
+#include <imgui_internal.h>  // For ImRect
+#include <vector>
+#include <string>
+
+// OpenGL 4.3+ constants (not in OpenGL 3.0 headers)
+#ifndef GL_COMPUTE_SHADER
+#define GL_COMPUTE_SHADER 0x91B9
+#endif
+#ifndef GL_SHADER_STORAGE_BUFFER
+#define GL_SHADER_STORAGE_BUFFER 0x90D2
+#endif
+#ifndef GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT
+#define GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT 0x00000001
+#endif
+
+// Forward declarations
+namespace GraphData { class DataModel; }
+class LayoutEngine;
+struct Tile;
+
+// GPU-side edge data (uploaded to compute shader)
+struct GPUEdgeData {
+    ImVec2 p1, p2, p3, p4;  // Bezier control points
+    uint32_t color;          // ABGR packed color
+    float thickness;
+    float padding[2];        // Align to 16 bytes
+};
+
+// GPU-side node data (uploaded for instanced rendering)
+struct GPUNodeData {
+    ImVec2 pos;
+    ImVec2 size;
+    uint32_t color;
+    uint32_t borderColor;
+    float padding[2];        // Align to 16 bytes
+};
+
+class GPURenderer {
+public:
+    GPURenderer();
+    ~GPURenderer();
+
+    // Initialize GPU resources (call after OpenGL context is created)
+    bool Initialize();
+
+    // Render edges to currently bound FBO
+    void RenderEdges(const std::vector<GPUEdgeData>& edges,
+                     const ImRect& cullingRect,
+                     const ImVec2& worldShift,
+                     float scale);
+
+    // Render node rectangles to currently bound FBO
+    void RenderNodeRects(const std::vector<GPUNodeData>& nodes,
+                         const ImRect& cullingRect,
+                         const ImVec2& worldShift,
+                         float scale);
+
+    // Check if GPU rendering is supported
+    bool IsSupported() const { return isSupported_; }
+
+private:
+    // Shader compilation helpers
+    GLuint CompileShader(GLenum type, const char* source);
+    GLuint LinkProgram(GLuint vertShader, GLuint fragShader);
+    GLuint CreateComputeProgram(const char* source);
+    std::string LoadShaderFile(const char* filepath);
+
+    // OpenGL resources
+    GLuint bezierComputeProgram_;   // Compute shader for Bezier vertex generation
+    GLuint edgeRenderProgram_;      // Vertex + Fragment shader for edge rendering
+    GLuint nodeRenderProgram_;      // Vertex + Fragment shader for node rendering
+
+    GLuint edgeDataBuffer_;         // SSBO: input edge data
+    GLuint edgeVertexBuffer_;       // SSBO: output Bezier vertices
+    GLuint nodeDataBuffer_;         // SSBO: node instance data
+
+    GLuint edgeVAO_;                // VAO for edge rendering
+    GLuint nodeVAO_;                // VAO for node rendering
+
+    bool isSupported_;              // True if OpenGL 4.3+ is available
+
+    // State
+    size_t maxEdges_;               // Current buffer capacity
+    size_t maxNodes_;               // Current buffer capacity
+};

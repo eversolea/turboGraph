@@ -559,9 +559,86 @@ namespace ImGui
 	// Choose rendering path: GPU or CPU
 	if (useGPURendering_ && gpuRenderer_ && gpuRenderer_->IsSupported()) {
 		// GPU rendering path (OpenGL 4.3+ compute shaders)
-		// TODO: Implement GPU rendering path in Phase 3B
-		// For now, fall back to CPU rendering
-		ProcessNodes();
+
+		// Populate node cache (same as CPU path ProcessNodes() does)
+		std::vector<const GraphData::Node*> activeNodes = layoutEngine->GetActiveNodes(*dataModel);
+		for (const GraphData::Node* dataNode : activeNodes) {
+			ImVec2 pos = layoutEngine->GetNodePosition(dataNode->id);
+			GetNodeView(*dataNode, pos);  // Populates nodeViewCache_
+		}
+
+		// Rebuild connection cache if needed (same as CPU path)
+		if (!connectionCacheValid_) {
+			printf("GPU: Building connection cache (nodeViewCache has %zu nodes)...\n", nodeViewCache_.size());
+			BuildConnectionCache();
+			connectionCacheValid_ = true;
+			printf("GPU: Built connection cache with %zu connections\n", nodes_connections_.size());
+		}
+
+		// Convert connections to GPU format (world-space coordinates)
+		std::vector<GPUEdgeData> gpuEdges;
+		gpuEdges.reserve(nodes_connections_.size());
+
+		printf("GPU: Total connections in cache: %zu\n", nodes_connections_.size());
+
+		bool use_culling = (culling_rect_.GetWidth() > 0.0f && culling_rect_.GetHeight() > 0.0f);
+
+		for (const auto& conn : nodes_connections_) {
+			// Calculate Bezier control points in world space
+			ImVec2 p1_world = conn.input->pos_;
+			ImVec2 p2_world = p1_world + ImVec2(-50.0f, 0.0f);
+			ImVec2 p4_world = conn.output->pos_;
+			ImVec2 p3_world = p4_world + ImVec2(+50.0f, 0.0f);
+
+			// Cull connections: check if edge bounding box overlaps culling rect
+			if (use_culling) {
+				ImVec2 edgeMin(ImMin(ImMin(p1_world.x, p2_world.x), ImMin(p3_world.x, p4_world.x)),
+				               ImMin(ImMin(p1_world.y, p2_world.y), ImMin(p3_world.y, p4_world.y)));
+				ImVec2 edgeMax(ImMax(ImMax(p1_world.x, p2_world.x), ImMax(p3_world.x, p4_world.x)),
+				               ImMax(ImMax(p1_world.y, p2_world.y), ImMax(p3_world.y, p4_world.y)));
+				ImRect edgeBounds(edgeMin, edgeMax);
+
+				if (!culling_rect_.Overlaps(edgeBounds))
+					continue;
+			}
+
+			// Pick color based on connection state
+			ImU32 color;
+			if (conn.state == ImGuiNodesConnectionStateFlag_Hovered)
+				color = ImGui::ColorConvertFloat4ToU32(ImVec4(1.0f, 0.7f, 0.0f, 1.0f));  // Orange
+			else
+				color = ImGui::ColorConvertFloat4ToU32(ImVec4(1.0f, 1.0f, 1.0f, 1.0f));  // White
+
+			GPUEdgeData edge;
+			edge.p1 = p1_world;
+			edge.p2 = p2_world;
+			edge.p3 = p3_world;
+			edge.p4 = p4_world;
+			edge.color = color;
+			edge.thickness = 2.0f;
+			edge.padding[0] = 0.0f;
+			edge.padding[1] = 0.0f;
+
+			gpuEdges.push_back(edge);
+		}
+
+		// Debug output
+		printf("GPU path: %zu edges after culling (tile bounds: %.0f,%.0f to %.0f,%.0f)\n",
+		       gpuEdges.size(),
+		       culling_rect_.Min.x, culling_rect_.Min.y,
+		       culling_rect_.Max.x, culling_rect_.Max.y);
+
+		// Render edges to current FBO (tile FBO already bound by main.cpp)
+		if (!gpuEdges.empty()) {
+			gpuRenderer_->RenderEdges(gpuEdges, culling_rect_, world_shift_, scale_);
+			printf("GPU: Rendered %zu edges\n", gpuEdges.size());
+		} else {
+			printf("GPU: No edges to render\n");
+		}
+
+		// TODO: Render nodes with GPU (Task #2 - currently nodes not rendered!)
+		// For now, this only renders edges. Nodes are missing.
+
 		ProcessContextMenu();
 	} else {
 		// CPU rendering path (ImGui draw lists)
