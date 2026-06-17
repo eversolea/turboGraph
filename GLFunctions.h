@@ -28,6 +28,7 @@ inline PFNGLDELETEPROGRAMPROC glDeleteProgram = nullptr;
 inline PFNGLDELETESHADERPROC glDeleteShader = nullptr;
 inline PFNGLDELETEVERTEXARRAYSPROC glDeleteVertexArrays = nullptr;
 inline PFNGLDISPATCHCOMPUTEPROC glDispatchCompute = nullptr;
+inline PFNGLDRAWARRAYSINSTANCEDPROC glDrawArraysInstanced = nullptr;
 inline PFNGLENABLEVERTEXATTRIBARRAYPROC glEnableVertexAttribArray = nullptr;
 inline PFNGLFRAMEBUFFERTEXTURE2DPROC glFramebufferTexture2D = nullptr;
 inline PFNGLGENBUFFERSPROC glGenBuffers = nullptr;
@@ -48,6 +49,7 @@ inline PFNGLUNIFORM1FPROC glUniform1f = nullptr;
 inline PFNGLUNIFORM1UIPROC glUniform1ui = nullptr;
 inline PFNGLUNIFORM2FPROC glUniform2f = nullptr;
 inline PFNGLUSEPROGRAMPROC glUseProgram = nullptr;
+inline PFNGLVERTEXATTRIBDIVISORPROC glVertexAttribDivisor = nullptr;
 inline PFNGLVERTEXATTRIBPOINTERPROC glVertexAttribPointer = nullptr;
 
 // Initialize all function pointers (call once after OpenGL context is created)
@@ -70,6 +72,7 @@ inline bool InitializeGLFunctions() {
     glDeleteShader = (PFNGLDELETESHADERPROC)SDL_GL_GetProcAddress("glDeleteShader");
     glDeleteVertexArrays = (PFNGLDELETEVERTEXARRAYSPROC)SDL_GL_GetProcAddress("glDeleteVertexArrays");
     glDispatchCompute = (PFNGLDISPATCHCOMPUTEPROC)SDL_GL_GetProcAddress("glDispatchCompute");
+    glDrawArraysInstanced = (PFNGLDRAWARRAYSINSTANCEDPROC)SDL_GL_GetProcAddress("glDrawArraysInstanced");
     glEnableVertexAttribArray = (PFNGLENABLEVERTEXATTRIBARRAYPROC)SDL_GL_GetProcAddress("glEnableVertexAttribArray");
     glFramebufferTexture2D = (PFNGLFRAMEBUFFERTEXTURE2DPROC)SDL_GL_GetProcAddress("glFramebufferTexture2D");
     glGenBuffers = (PFNGLGENBUFFERSPROC)SDL_GL_GetProcAddress("glGenBuffers");
@@ -90,6 +93,7 @@ inline bool InitializeGLFunctions() {
     glUniform1ui = (PFNGLUNIFORM1UIPROC)SDL_GL_GetProcAddress("glUniform1ui");
     glUniform2f = (PFNGLUNIFORM2FPROC)SDL_GL_GetProcAddress("glUniform2f");
     glUseProgram = (PFNGLUSEPROGRAMPROC)SDL_GL_GetProcAddress("glUseProgram");
+    glVertexAttribDivisor = (PFNGLVERTEXATTRIBDIVISORPROC)SDL_GL_GetProcAddress("glVertexAttribDivisor");
     glVertexAttribPointer = (PFNGLVERTEXATTRIBPOINTERPROC)SDL_GL_GetProcAddress("glVertexAttribPointer");
 
     // Check critical functions loaded successfully

@@ -62,8 +62,11 @@ bool GPURenderer::Initialize() {
     std::string bezierComputeSrc = LoadShaderFile("shaders/bezier_compute.glsl");
     std::string edgeVertSrc = LoadShaderFile("shaders/edge_render.vert");
     std::string edgeFragSrc = LoadShaderFile("shaders/edge_render.frag");
+    std::string nodeVertSrc = LoadShaderFile("shaders/node_render.vert");
+    std::string nodeFragSrc = LoadShaderFile("shaders/node_render.frag");
 
-    if (bezierComputeSrc.empty() || edgeVertSrc.empty() || edgeFragSrc.empty()) {
+    if (bezierComputeSrc.empty() || edgeVertSrc.empty() || edgeFragSrc.empty() ||
+        nodeVertSrc.empty() || nodeFragSrc.empty()) {
         printf("ERROR: Failed to load shader files\n");
         return false;
     }
@@ -92,11 +95,28 @@ bool GPURenderer::Initialize() {
         return false;
     }
 
-    // Create buffers (initial capacity: 1M edges)
+    // Compile node rendering shaders
+    GLuint nodeVert = CompileShader(GL_VERTEX_SHADER, nodeVertSrc.c_str());
+    GLuint nodeFrag = CompileShader(GL_FRAGMENT_SHADER, nodeFragSrc.c_str());
+    if (!nodeVert || !nodeFrag) {
+        printf("ERROR: Failed to compile node rendering shaders\n");
+        return false;
+    }
+
+    nodeRenderProgram_ = LinkProgram(nodeVert, nodeFrag);
+    glDeleteShader(nodeVert);
+    glDeleteShader(nodeFrag);
+
+    if (!nodeRenderProgram_) {
+        printf("ERROR: Failed to link node rendering program\n");
+        return false;
+    }
+
+    // Create buffers (initial capacity: 10K edges, 10K nodes)
     glGenBuffers(1, &edgeDataBuffer_);
     glGenBuffers(1, &edgeVertexBuffer_);
 
-    maxEdges_ = 1000000;
+    maxEdges_ = 5000;
 
     // Edge data buffer (input to compute shader)
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, edgeDataBuffer_);
@@ -121,9 +141,83 @@ bool GPURenderer::Initialize() {
     glVertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, GL_TRUE, 24, (void*)8);  // stride=24, offset=8
     glBindVertexArray(0);
 
+    // Create node instance data buffer (per-instance attributes)
+    maxNodes_ = 10000;
+    glGenBuffers(1, &nodeDataBuffer_);
+    glBindBuffer(GL_ARRAY_BUFFER, nodeDataBuffer_);
+    glBufferData(GL_ARRAY_BUFFER, maxNodes_ * sizeof(GPUNodeData), nullptr, GL_DYNAMIC_DRAW);
+
+    // Create VAO for node rendering with instanced attributes
+    // We'll draw 6 vertices (2 triangles) per node using instancing
+    glGenVertexArrays(1, &nodeVAO_);
+    glBindVertexArray(nodeVAO_);
+
+    // Static vertex data for a unit quad (0,0) to (1,1)
+    // This will be scaled by per-instance size
+    float quadVertices[] = {
+        // Triangle 1
+        0.0f, 0.0f,  // Top-left
+        1.0f, 0.0f,  // Top-right
+        1.0f, 1.0f,  // Bottom-right
+        // Triangle 2
+        0.0f, 0.0f,  // Top-left
+        1.0f, 1.0f,  // Bottom-right
+        0.0f, 1.0f   // Bottom-left
+    };
+
+    GLuint quadVBO;
+    glGenBuffers(1, &quadVBO);
+    glBindBuffer(GL_ARRAY_BUFFER, quadVBO);
+    glBufferData(GL_ARRAY_BUFFER, sizeof(quadVertices), quadVertices, GL_STATIC_DRAW);
+
+    // Attribute 0: vertex position (per-vertex, not instanced)
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), (void*)0);
+    glVertexAttribDivisor(0, 0);  // Not instanced
+
+    // Bind instance data buffer for per-instance attributes
+    glBindBuffer(GL_ARRAY_BUFFER, nodeDataBuffer_);
+
+    // Attribute 1: node position (per-instance)
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(GPUNodeData), (void*)offsetof(GPUNodeData, pos));
+    glVertexAttribDivisor(1, 1);  // Advance once per instance
+
+    // Attribute 2: node size (per-instance)
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(GPUNodeData), (void*)offsetof(GPUNodeData, size));
+    glVertexAttribDivisor(2, 1);
+
+    // Attribute 3: node color (per-instance)
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(GPUNodeData), (void*)offsetof(GPUNodeData, color));
+    glVertexAttribDivisor(3, 1);
+
+    // Attribute 4: title bar color (per-instance)
+    glEnableVertexAttribArray(4);
+    glVertexAttribPointer(4, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(GPUNodeData), (void*)offsetof(GPUNodeData, titleBarColor));
+    glVertexAttribDivisor(4, 1);
+
+    // Attribute 5: title bar height (per-instance)
+    glEnableVertexAttribArray(5);
+    glVertexAttribPointer(5, 1, GL_FLOAT, GL_FALSE, sizeof(GPUNodeData), (void*)offsetof(GPUNodeData, titleBarHeight));
+    glVertexAttribDivisor(5, 1);
+
+    // Attribute 6: border width (per-instance)
+    glEnableVertexAttribArray(6);
+    glVertexAttribPointer(6, 1, GL_FLOAT, GL_FALSE, sizeof(GPUNodeData), (void*)offsetof(GPUNodeData, borderWidth));
+    glVertexAttribDivisor(6, 1);
+
+    // Attribute 7: corner rounding (per-instance)
+    glEnableVertexAttribArray(7);
+    glVertexAttribPointer(7, 1, GL_FLOAT, GL_FALSE, sizeof(GPUNodeData), (void*)offsetof(GPUNodeData, rounding));
+    glVertexAttribDivisor(7, 1);
+
+    glBindVertexArray(0);
+
     isSupported_ = true;
     printf("GPU Renderer: Initialized successfully\n");
-    printf("  Max edges: %zu\n", maxEdges_);
+    printf("  Max edges: %zu, Max nodes: %zu\n", maxEdges_, maxNodes_);
 
     return true;
 }
@@ -134,7 +228,7 @@ void GPURenderer::RenderEdges(const std::vector<GPUEdgeData>& edges,
                                float scale) {
     if (!isSupported_ || edges.empty()) return;
 
-    // Set up OpenGL state
+    // Set up OpenGL state for alpha blending
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_CULL_FACE);
@@ -172,32 +266,16 @@ void GPURenderer::RenderEdges(const std::vector<GPUEdgeData>& edges,
 
     // Render edges with shader
     glUseProgram(edgeRenderProgram_);
-    GLint worldShiftLoc = glGetUniformLocation(edgeRenderProgram_, "worldShift");
-    GLint scaleLoc = glGetUniformLocation(edgeRenderProgram_, "scale");
-    glUniform2f(worldShiftLoc, worldShift.x, worldShift.y);
-    glUniform1f(scaleLoc, scale);
+    glUniform2f(glGetUniformLocation(edgeRenderProgram_, "worldShift"), worldShift.x, worldShift.y);
+    glUniform1f(glGetUniformLocation(edgeRenderProgram_, "scale"), scale);
 
-    printf("  Uniforms: worldShift=(%.1f,%.1f) scale=%.3f, worldShiftLoc=%d, scaleLoc=%d\n",
-           worldShift.x, worldShift.y, scale, worldShiftLoc, scaleLoc);
-
-    // CRITICAL: Rebind buffer as GL_ARRAY_BUFFER before drawing
-    // The VAO expects it bound as ARRAY_BUFFER, but compute shader left it as SHADER_STORAGE_BUFFER
+    // Rebind buffer as GL_ARRAY_BUFFER for VAO (compute shader left it as SHADER_STORAGE_BUFFER)
     glBindBuffer(GL_ARRAY_BUFFER, edgeVertexBuffer_);
-    printf("  Rebound edgeVertexBuffer_ as GL_ARRAY_BUFFER for VAO\n");
-
     glBindVertexArray(edgeVAO_);
 
-    // Draw ALL edges
+    // Draw all edges (90 vertices per edge: 15 segments × 2 triangles × 3 verts)
     size_t vertexCount = edges.size() * 15 * 2 * 3;
     glDrawArrays(GL_TRIANGLES, 0, (GLsizei)vertexCount);
-
-    // Check for OpenGL errors after draw
-    GLenum err = glGetError();
-    if (err != GL_NO_ERROR) {
-        printf("  OpenGL error after draw: 0x%X\n", err);
-    } else {
-        printf("  Draw succeeded, no GL errors\n");
-    }
 
     glBindVertexArray(0);
     glFlush();
@@ -207,7 +285,34 @@ void GPURenderer::RenderNodeRects(const std::vector<GPUNodeData>& nodes,
                                    const ImRect& cullingRect,
                                    const ImVec2& worldShift,
                                    float scale) {
-    // TODO: Implement in Phase 3B
+    if (!isSupported_ || nodes.empty()) return;
+
+    // Set up OpenGL state
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_CULL_FACE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+    // Resize buffer if needed
+    if (nodes.size() > maxNodes_) {
+        maxNodes_ = nodes.size() * 2;
+        glBindBuffer(GL_ARRAY_BUFFER, nodeDataBuffer_);
+        glBufferData(GL_ARRAY_BUFFER, maxNodes_ * sizeof(GPUNodeData), nullptr, GL_DYNAMIC_DRAW);
+    }
+
+    // Upload node data
+    glBindBuffer(GL_ARRAY_BUFFER, nodeDataBuffer_);
+    glBufferSubData(GL_ARRAY_BUFFER, 0, nodes.size() * sizeof(GPUNodeData), nodes.data());
+
+    // Render nodes with instanced drawing
+    glUseProgram(nodeRenderProgram_);
+    glUniform2f(glGetUniformLocation(nodeRenderProgram_, "worldShift"), worldShift.x, worldShift.y);
+    glUniform1f(glGetUniformLocation(nodeRenderProgram_, "scale"), scale);
+
+    glBindVertexArray(nodeVAO_);
+    glDrawArraysInstanced(GL_TRIANGLES, 0, 6, (GLsizei)nodes.size());  // 6 vertices per quad, N instances
+    glBindVertexArray(0);
 }
 
 GLuint GPURenderer::CompileShader(GLenum type, const char* source) {
@@ -247,6 +352,7 @@ GLuint GPURenderer::LinkProgram(GLuint vertShader, GLuint fragShader) {
     return program;
 }
 
+// Compiles and links compute shader
 GLuint GPURenderer::CreateComputeProgram(const char* source) {
     GLuint shader = glCreateShader(GL_COMPUTE_SHADER);
     glShaderSource(shader, 1, &source, nullptr);

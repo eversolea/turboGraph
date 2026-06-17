@@ -569,17 +569,13 @@ namespace ImGui
 
 		// Rebuild connection cache if needed (same as CPU path)
 		if (!connectionCacheValid_) {
-			printf("GPU: Building connection cache (nodeViewCache has %zu nodes)...\n", nodeViewCache_.size());
 			BuildConnectionCache();
 			connectionCacheValid_ = true;
-			printf("GPU: Built connection cache with %zu connections\n", nodes_connections_.size());
 		}
 
 		// Convert connections to GPU format (world-space coordinates)
 		std::vector<GPUEdgeData> gpuEdges;
 		gpuEdges.reserve(nodes_connections_.size());
-
-		printf("GPU: Total connections in cache: %zu\n", nodes_connections_.size());
 
 		bool use_culling = (culling_rect_.GetWidth() > 0.0f && culling_rect_.GetHeight() > 0.0f);
 
@@ -622,22 +618,53 @@ namespace ImGui
 			gpuEdges.push_back(edge);
 		}
 
-		// Debug output
-		printf("GPU path: %zu edges after culling (tile bounds: %.0f,%.0f to %.0f,%.0f)\n",
-		       gpuEdges.size(),
-		       culling_rect_.Min.x, culling_rect_.Min.y,
-		       culling_rect_.Max.x, culling_rect_.Max.y);
-
 		// Render edges to current FBO (tile FBO already bound by main.cpp)
 		if (!gpuEdges.empty()) {
 			gpuRenderer_->RenderEdges(gpuEdges, culling_rect_, world_shift_, scale_);
-			printf("GPU: Rendered %zu edges\n", gpuEdges.size());
-		} else {
-			printf("GPU: No edges to render\n");
 		}
 
-		// TODO: Render nodes with GPU (Task #2 - currently nodes not rendered!)
-		// For now, this only renders edges. Nodes are missing.
+		// Convert nodes to GPU format
+		std::vector<GPUNodeData> gpuNodes;
+		gpuNodes.reserve(nodeViewCache_.size());
+
+		for (const auto& pair : nodeViewCache_) {
+			const NodeView* node = pair.second;
+
+			// Skip invisible or culled nodes
+			if (!(node->state_ & NodeStateFlag_Visible))
+				continue;
+
+			if (use_culling && !culling_rect_.Overlaps(node->area_node_))
+				continue;
+
+			GPUNodeData nodeData;
+			nodeData.pos = node->area_node_.Min;
+			nodeData.size = node->area_node_.GetSize();
+
+			// Node body color (dark gray)
+			nodeData.color = ImGui::ColorConvertFloat4ToU32(ImVec4(0.3f, 0.3f, 0.3f, 0.9f));
+
+			// Title bar color (lighter gray, matching ImGui style)
+			nodeData.titleBarColor = ImGui::ColorConvertFloat4ToU32(ImVec4(0.5f, 0.5f, 0.5f, 0.9f));
+
+			// Title bar height (same calculation as ImGui: title_height_ = ImGuiNodesTitleHight * area_name_.GetHeight())
+			nodeData.titleBarHeight = node->title_height_;
+
+			// White border always visible
+			nodeData.borderWidth = 2.0f;
+
+			// Corner rounding (matching ImGui style: title_height * 0.3)
+			nodeData.rounding = node->title_height_ * 0.3f;
+
+			nodeData.padding = 0.0f;
+
+			gpuNodes.push_back(nodeData);
+		}
+
+		// Render nodes to current FBO
+		if (!gpuNodes.empty()) {
+			gpuRenderer_->RenderNodeRects(gpuNodes, culling_rect_, world_shift_, scale_);
+		}
 
 		ProcessContextMenu();
 	} else {

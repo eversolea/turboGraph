@@ -40,8 +40,11 @@ struct GPUNodeData {
     ImVec2 pos;
     ImVec2 size;
     uint32_t color;
-    uint32_t borderColor;
-    float padding[2];        // Align to 16 bytes
+    uint32_t titleBarColor;
+    float titleBarHeight;
+    float borderWidth;
+    float rounding;
+    float padding;           // Align to multiple of vec4 (16 bytes)
 };
 
 class GPURenderer {
@@ -79,10 +82,12 @@ private:
     GLuint edgeRenderProgram_;      // Vertex + Fragment shader for edge rendering
     GLuint nodeRenderProgram_;      // Vertex + Fragment shader for node rendering
 
+    //SSBO - Shader Storage Buffer Object - GPU buffer that shaders can read/write from 
     GLuint edgeDataBuffer_;         // SSBO: input edge data
     GLuint edgeVertexBuffer_;       // SSBO: output Bezier vertices
     GLuint nodeDataBuffer_;         // SSBO: node instance data
 
+    //VAO - Vector Array Objects - recipe for vertex shader to interpret buffer
     GLuint edgeVAO_;                // VAO for edge rendering
     GLuint nodeVAO_;                // VAO for node rendering
 
