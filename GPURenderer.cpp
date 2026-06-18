@@ -163,9 +163,9 @@ bool GPURenderer::Initialize() {
     glBufferData(GL_SHADER_STORAGE_BUFFER, maxEdges_ * sizeof(GPUEdgeData), nullptr, GL_DYNAMIC_DRAW);
 
     // Edge vertex buffer (output from compute shader, input to vertex shader)
-    // Each edge generates 15 segments × 2 triangles per segment × 3 vertices per triangle = 90 vertices
+    // Each edge generates 16 segments × 2 triangles per segment × 3 vertices per triangle = 96 vertices
     // Each vertex is 24 bytes (std430): [vec2 pos (8)][uint color (4)][4 byte padding][vec2 padding (8)]
-    size_t vertexCount = maxEdges_ * 15 * 2 * 3;  // 90 vertices per edge
+    size_t vertexCount = maxEdges_ * 16 * 2 * 3;  // 96 vertices per edge
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, edgeVertexBuffer_);
     glBufferData(GL_SHADER_STORAGE_BUFFER, vertexCount * 24, nullptr, GL_DYNAMIC_DRAW);  // 24 bytes per vertex
 
@@ -332,7 +332,7 @@ void GPURenderer::RenderEdges(const std::vector<GPUEdgeData>& edges,
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, edgeDataBuffer_);
         glBufferData(GL_SHADER_STORAGE_BUFFER, maxEdges_ * sizeof(GPUEdgeData), nullptr, GL_DYNAMIC_DRAW);
 
-        size_t vertexCount = maxEdges_ * 15 * 2 * 3;
+        size_t vertexCount = maxEdges_ * 16 * 2 * 3;
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, edgeVertexBuffer_);
         glBufferData(GL_SHADER_STORAGE_BUFFER, vertexCount * 24, nullptr, GL_DYNAMIC_DRAW);
     }
@@ -362,8 +362,8 @@ void GPURenderer::RenderEdges(const std::vector<GPUEdgeData>& edges,
     glBindBuffer(GL_ARRAY_BUFFER, edgeVertexBuffer_);
     glBindVertexArray(edgeVAO_);
 
-    // Draw all edges (90 vertices per edge: 15 segments × 2 triangles × 3 verts)
-    size_t vertexCount = edges.size() * 15 * 2 * 3;
+    // Draw all edges (96 vertices per edge: 16 segments × 2 triangles × 3 verts)
+    size_t vertexCount = edges.size() * 16 * 2 * 3;
     glDrawArrays(GL_TRIANGLES, 0, (GLsizei)vertexCount);
 
     glBindVertexArray(0);

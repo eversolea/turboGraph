@@ -271,6 +271,9 @@ int main(int, char**)
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
     SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
+
+    //MSAA works on the window, not on the FBO's. So not turning on MSAA here.
+    
     SDL_WindowFlags window_flags =
         (SDL_WindowFlags)(SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
     SDL_Window* window = SDL_CreateWindow(
@@ -381,9 +384,9 @@ int main(int, char**)
 
             // Step 1: Create data model (simulated backend)
             dataModel = new GraphData::DataModel();
-            //dataModel->CreateNodesGrid(200000);  // 1000 nodes, 33 per row
+            dataModel->CreateNodesGrid(200000);  // 1000 nodes, 33 per row
             //dataModel->CreateTestHierarchy();  // Simple test: 3 roots + 4 children
-            dataModel->CreateLargeTestHierarchy();  // Larger test: 11 roots + 8 children
+            //dataModel->CreateLargeTestHierarchy();  // Larger test: 11 roots + 8 children
 
             // Step 2: Create layout engine and compute positions
             layoutEngine = new LayoutEngine();
@@ -396,15 +399,15 @@ int main(int, char**)
             layoutEngine->SetNodesPerRow(447); //For Grid
 
             // Choose layout algorithm:
-            //layoutEngine->ComputeLayout(*dataModel);          // Grid layout (simple, fast)
-            layoutEngine->ComputeLayoutLayered(*dataModel);  // Layered layout (hierarchical, reduces crossings)
+            layoutEngine->ComputeLayout(*dataModel);          // Grid layout (simple, fast)
+            //layoutEngine->ComputeLayoutLayered(*dataModel);  // Layered layout (hierarchical, reduces crossings)
 
             // Step 3: Set Architecture pointers
             graphView.SetDataModel(dataModel);
             graphView.SetLayoutengine(layoutEngine);
 
             // Step 3.5: Initialize GPU rendering if enabled
-            if (gpuRenderer.Initialize()) {
+            if (gpuRenderer.Initialize() && useGPURendering) {
                 graphView.SetGPURenderer(&gpuRenderer);
                 graphView.SetGPURendering(true);
                 printf("GPU rendering initialized successfully\n");

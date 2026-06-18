@@ -611,7 +611,8 @@ namespace ImGui
 			edge.p3 = p3_world;
 			edge.p4 = p4_world;
 			edge.color = color;
-			edge.thickness = 2.0f;
+			// Screen-space thickness: always 3.0 pixels on screen regardless of zoom
+			edge.thickness = 2.0f / scale_;
 			edge.padding[0] = 0.0f;
 			edge.padding[1] = 0.0f;
 

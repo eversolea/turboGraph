@@ -47,10 +47,10 @@ void main() {
 
     EdgeData edge = edges[edgeIdx];
 
-    const int SEGMENTS = 15;  // 16 points = 15 segments
+    const int SEGMENTS = 16;  // 17 points = 16 segments
 
-    // Generate 16 interpolated points along the Bezier curve
-    vec2 points[16];
+    // Generate 17 interpolated points along the Bezier curve
+    vec2 points[17];
     for (int i = 0; i <= SEGMENTS; i++) {
         float t = float(i) / float(SEGMENTS);
         points[i] = cubicBezier(edge.p1, edge.p2, edge.p3, edge.p4, t);
