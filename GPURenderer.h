@@ -47,6 +47,16 @@ struct GPUNodeData {
     float padding;           // Align to multiple of vec4 (16 bytes)
 };
 
+// Per-character instance data for SDF text rendering
+struct GPUCharData {
+    ImVec2 pos;              // Character position in world space
+    ImVec2 size;             // Character size in pixels
+    ImVec2 uv0;              // Top-left UV coordinate in atlas
+    ImVec2 uv1;              // Bottom-right UV coordinate in atlas
+    uint32_t color;          // Text color (ABGR)
+    float padding[3];        // Align to 48 bytes
+};
+
 class GPURenderer {
 public:
     GPURenderer();
@@ -54,6 +64,12 @@ public:
 
     // Initialize GPU resources (call after OpenGL context is created)
     bool Initialize();
+
+    // Generate SDF atlas from ImGui's bitmap font (call after first ImGui::NewFrame)
+    void GenerateSDFAtlas();
+
+    // Check if SDF atlas is ready for text rendering
+    bool IsSDFReady() const { return fontAtlasSDF_ != 0; }
 
     // Render edges to currently bound FBO
     void RenderEdges(const std::vector<GPUEdgeData>& edges,
@@ -67,6 +83,12 @@ public:
                          const ImVec2& worldShift,
                          float scale);
 
+    // Render text characters using SDF atlas to currently bound FBO
+    void RenderText(const std::vector<GPUCharData>& chars,
+                    const ImRect& cullingRect,
+                    const ImVec2& worldShift,
+                    float scale);
+
     // Check if GPU rendering is supported
     bool IsSupported() const { return isSupported_; }
 
@@ -79,21 +101,29 @@ private:
 
     // OpenGL resources
     GLuint bezierComputeProgram_;   // Compute shader for Bezier vertex generation
+    GLuint sdfGenerateProgram_;     // Compute shader for SDF generation
     GLuint edgeRenderProgram_;      // Vertex + Fragment shader for edge rendering
     GLuint nodeRenderProgram_;      // Vertex + Fragment shader for node rendering
+    GLuint textRenderProgram_;      // Vertex + Fragment shader for SDF text rendering
 
-    //SSBO - Shader Storage Buffer Object - GPU buffer that shaders can read/write from 
+    //SSBO - Shader Storage Buffer Object - GPU buffer that shaders can read/write from
     GLuint edgeDataBuffer_;         // SSBO: input edge data
     GLuint edgeVertexBuffer_;       // SSBO: output Bezier vertices
     GLuint nodeDataBuffer_;         // SSBO: node instance data
+    GLuint textDataBuffer_;         // SSBO: character instance data
 
     //VAO - Vector Array Objects - recipe for vertex shader to interpret buffer
     GLuint edgeVAO_;                // VAO for edge rendering
     GLuint nodeVAO_;                // VAO for node rendering
+    GLuint textVAO_;                // VAO for text rendering
+
+    // Font textures
+    GLuint fontAtlasSDF_;           // Generated SDF texture
 
     bool isSupported_;              // True if OpenGL 4.3+ is available
 
     // State
     size_t maxEdges_;               // Current buffer capacity
     size_t maxNodes_;               // Current buffer capacity
+    size_t maxChars_;               // Current buffer capacity for text
 };

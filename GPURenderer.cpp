@@ -13,29 +13,40 @@
 
 GPURenderer::GPURenderer()
     : bezierComputeProgram_(0)
+    , sdfGenerateProgram_(0)
     , edgeRenderProgram_(0)
     , nodeRenderProgram_(0)
+    , textRenderProgram_(0)
     , edgeDataBuffer_(0)
     , edgeVertexBuffer_(0)
     , nodeDataBuffer_(0)
+    , textDataBuffer_(0)
     , edgeVAO_(0)
     , nodeVAO_(0)
+    , textVAO_(0)
+    , fontAtlasSDF_(0)
     , isSupported_(false)
     , maxEdges_(0)
     , maxNodes_(0)
+    , maxChars_(0)
 {
 }
 
 GPURenderer::~GPURenderer() {
     // Cleanup OpenGL resources
     if (bezierComputeProgram_) glDeleteProgram(bezierComputeProgram_);
+    if (sdfGenerateProgram_) glDeleteProgram(sdfGenerateProgram_);
     if (edgeRenderProgram_) glDeleteProgram(edgeRenderProgram_);
     if (nodeRenderProgram_) glDeleteProgram(nodeRenderProgram_);
+    if (textRenderProgram_) glDeleteProgram(textRenderProgram_);
     if (edgeDataBuffer_) glDeleteBuffers(1, &edgeDataBuffer_);
     if (edgeVertexBuffer_) glDeleteBuffers(1, &edgeVertexBuffer_);
     if (nodeDataBuffer_) glDeleteBuffers(1, &nodeDataBuffer_);
+    if (textDataBuffer_) glDeleteBuffers(1, &textDataBuffer_);
     if (edgeVAO_) glDeleteVertexArrays(1, &edgeVAO_);
     if (nodeVAO_) glDeleteVertexArrays(1, &nodeVAO_);
+    if (textVAO_) glDeleteVertexArrays(1, &textVAO_);
+    if (fontAtlasSDF_) glDeleteTextures(1, &fontAtlasSDF_);
 }
 
 bool GPURenderer::Initialize() {
@@ -60,13 +71,18 @@ bool GPURenderer::Initialize() {
 
     // Load and compile shaders
     std::string bezierComputeSrc = LoadShaderFile("shaders/bezier_compute.glsl");
+    std::string sdfComputeSrc = LoadShaderFile("shaders/sdf_generate.glsl");
     std::string edgeVertSrc = LoadShaderFile("shaders/edge_render.vert");
     std::string edgeFragSrc = LoadShaderFile("shaders/edge_render.frag");
     std::string nodeVertSrc = LoadShaderFile("shaders/node_render.vert");
     std::string nodeFragSrc = LoadShaderFile("shaders/node_render.frag");
+    std::string textVertSrc = LoadShaderFile("shaders/text_render.vert");
+    std::string textFragSrc = LoadShaderFile("shaders/text_render.frag");
 
-    if (bezierComputeSrc.empty() || edgeVertSrc.empty() || edgeFragSrc.empty() ||
-        nodeVertSrc.empty() || nodeFragSrc.empty()) {
+    if (bezierComputeSrc.empty() || sdfComputeSrc.empty() ||
+        edgeVertSrc.empty() || edgeFragSrc.empty() ||
+        nodeVertSrc.empty() || nodeFragSrc.empty() ||
+        textVertSrc.empty() || textFragSrc.empty()) {
         printf("ERROR: Failed to load shader files\n");
         return false;
     }
@@ -75,6 +91,13 @@ bool GPURenderer::Initialize() {
     bezierComputeProgram_ = CreateComputeProgram(bezierComputeSrc.c_str());
     if (!bezierComputeProgram_) {
         printf("ERROR: Failed to compile Bezier compute shader\n");
+        return false;
+    }
+
+    // Compile SDF generation compute shader
+    sdfGenerateProgram_ = CreateComputeProgram(sdfComputeSrc.c_str());
+    if (!sdfGenerateProgram_) {
+        printf("ERROR: Failed to compile SDF generation compute shader\n");
         return false;
     }
 
@@ -109,6 +132,23 @@ bool GPURenderer::Initialize() {
 
     if (!nodeRenderProgram_) {
         printf("ERROR: Failed to link node rendering program\n");
+        return false;
+    }
+
+    // Compile text rendering shaders
+    GLuint textVert = CompileShader(GL_VERTEX_SHADER, textVertSrc.c_str());
+    GLuint textFrag = CompileShader(GL_FRAGMENT_SHADER, textFragSrc.c_str());
+    if (!textVert || !textFrag) {
+        printf("ERROR: Failed to compile text rendering shaders\n");
+        return false;
+    }
+
+    textRenderProgram_ = LinkProgram(textVert, textFrag);
+    glDeleteShader(textVert);
+    glDeleteShader(textFrag);
+
+    if (!textRenderProgram_) {
+        printf("ERROR: Failed to link text rendering program\n");
         return false;
     }
 
@@ -215,9 +255,58 @@ bool GPURenderer::Initialize() {
 
     glBindVertexArray(0);
 
+    // Create text character instance data buffer
+    maxChars_ = 50000;  // Support up to 50k characters
+    glGenBuffers(1, &textDataBuffer_);
+    glBindBuffer(GL_ARRAY_BUFFER, textDataBuffer_);
+    glBufferData(GL_ARRAY_BUFFER, maxChars_ * sizeof(GPUCharData), nullptr, GL_DYNAMIC_DRAW);
+
+    // Create VAO for text rendering with instanced attributes
+    // We'll draw 6 vertices (2 triangles) per character using instancing
+    glGenVertexArrays(1, &textVAO_);
+    glBindVertexArray(textVAO_);
+
+    // Reuse the same quad VBO from node rendering (already created above)
+    glBindBuffer(GL_ARRAY_BUFFER, quadVBO);
+
+    // Attribute 0: vertex position (per-vertex, not instanced)
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), (void*)0);
+    glVertexAttribDivisor(0, 0);  // Not instanced
+
+    // Bind instance data buffer for per-character attributes
+    glBindBuffer(GL_ARRAY_BUFFER, textDataBuffer_);
+
+    // Attribute 1: character position (per-instance)
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(GPUCharData), (void*)offsetof(GPUCharData, pos));
+    glVertexAttribDivisor(1, 1);
+
+    // Attribute 2: character size (per-instance)
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(GPUCharData), (void*)offsetof(GPUCharData, size));
+    glVertexAttribDivisor(2, 1);
+
+    // Attribute 3: UV top-left (per-instance)
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 2, GL_FLOAT, GL_FALSE, sizeof(GPUCharData), (void*)offsetof(GPUCharData, uv0));
+    glVertexAttribDivisor(3, 1);
+
+    // Attribute 4: UV bottom-right (per-instance)
+    glEnableVertexAttribArray(4);
+    glVertexAttribPointer(4, 2, GL_FLOAT, GL_FALSE, sizeof(GPUCharData), (void*)offsetof(GPUCharData, uv1));
+    glVertexAttribDivisor(4, 1);
+
+    // Attribute 5: text color (per-instance)
+    glEnableVertexAttribArray(5);
+    glVertexAttribPointer(5, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(GPUCharData), (void*)offsetof(GPUCharData, color));
+    glVertexAttribDivisor(5, 1);
+
+    glBindVertexArray(0);
+
     isSupported_ = true;
     printf("GPU Renderer: Initialized successfully\n");
-    printf("  Max edges: %zu, Max nodes: %zu\n", maxEdges_, maxNodes_);
+    printf("  Max edges: %zu, Max nodes: %zu, Max chars: %zu\n", maxEdges_, maxNodes_, maxChars_);
 
     return true;
 }
@@ -384,6 +473,105 @@ GLuint GPURenderer::CreateComputeProgram(const char* source) {
 
     glDeleteShader(shader);
     return program;
+}
+
+void GPURenderer::GenerateSDFAtlas() {
+    if (!isSupported_) {
+        printf("ERROR: GPU rendering not supported, cannot generate SDF atlas\n");
+        return;
+    }
+
+    if (fontAtlasSDF_) {
+        printf("WARNING: SDF atlas already generated (ID=%u)\n", fontAtlasSDF_);
+        return;
+    }
+
+    // Get ImGui's font atlas texture
+    ImGuiIO& io = ImGui::GetIO();
+    ImFontAtlas* atlas = io.Fonts;
+
+    // Get texture ID and dimensions from TexData
+    if (!atlas->TexData || !atlas->TexData->TexID) {
+        printf("ERROR: ImGui font atlas not uploaded to GPU yet\n");
+        return;
+    }
+
+    GLuint fontBitmapTexture = (GLuint)(size_t)atlas->TexData->TexID;
+    int atlasWidth = atlas->TexData->Width;
+    int atlasHeight = atlas->TexData->Height;
+
+    printf("Font atlas loaded: %dx%d (texture ID=%u), generating SDF...\n",
+           atlasWidth, atlasHeight, fontBitmapTexture);
+
+    // Create SDF output texture (same size as input bitmap)
+    glGenTextures(1, &fontAtlasSDF_);
+    glBindTexture(GL_TEXTURE_2D, fontAtlasSDF_);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, atlasWidth, atlasHeight, 0, GL_RED, GL_UNSIGNED_BYTE, nullptr);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+    // Run compute shader to generate SDF from bitmap
+    glUseProgram(sdfGenerateProgram_);
+    glUniform1i(glGetUniformLocation(sdfGenerateProgram_, "searchRadius"), 8);
+
+    // Bind input (ImGui's bitmap atlas) and output (our SDF texture) as images
+    glBindImageTexture(0, fontBitmapTexture, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA8);
+    glBindImageTexture(1, fontAtlasSDF_, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R8);
+
+    // Dispatch compute shader (16x16 work groups)
+    int numGroupsX = (atlasWidth + 15) / 16;
+    int numGroupsY = (atlasHeight + 15) / 16;
+    glDispatchCompute(numGroupsX, numGroupsY, 1);
+
+    // Wait for compute shader to finish
+    glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
+
+    printf("SDF atlas generated: %dx%d (texture ID=%u)\n", atlasWidth, atlasHeight, fontAtlasSDF_);
+}
+
+void GPURenderer::RenderText(const std::vector<GPUCharData>& chars,
+                              const ImRect& cullingRect,
+                              const ImVec2& worldShift,
+                              float scale) {
+    if (!isSupported_ || chars.empty()) return;
+
+    if (!fontAtlasSDF_) {
+        printf("WARNING: SDF atlas not ready, cannot render text\n");
+        return;
+    }
+
+    // Set up OpenGL state
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_CULL_FACE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+    // Resize buffer if needed
+    if (chars.size() > maxChars_) {
+        maxChars_ = chars.size() * 2;
+        glBindBuffer(GL_ARRAY_BUFFER, textDataBuffer_);
+        glBufferData(GL_ARRAY_BUFFER, maxChars_ * sizeof(GPUCharData), nullptr, GL_DYNAMIC_DRAW);
+    }
+
+    // Upload character data
+    glBindBuffer(GL_ARRAY_BUFFER, textDataBuffer_);
+    glBufferSubData(GL_ARRAY_BUFFER, 0, chars.size() * sizeof(GPUCharData), chars.data());
+
+    // Render text with instanced drawing
+    glUseProgram(textRenderProgram_);
+    glUniform2f(glGetUniformLocation(textRenderProgram_, "worldShift"), worldShift.x, worldShift.y);
+    glUniform1f(glGetUniformLocation(textRenderProgram_, "scale"), scale);
+
+    // Bind SDF atlas texture (GL_TEXTURE0 is default, no need to activate)
+    glBindTexture(GL_TEXTURE_2D, fontAtlasSDF_);
+    glUniform1i(glGetUniformLocation(textRenderProgram_, "sdfAtlas"), 0);
+
+    glBindVertexArray(textVAO_);
+    glDrawArraysInstanced(GL_TRIANGLES, 0, 6, (GLsizei)chars.size());  // 6 vertices per quad, N instances
+    glBindVertexArray(0);
 }
 
 std::string GPURenderer::LoadShaderFile(const char* filepath) {

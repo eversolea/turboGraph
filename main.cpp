@@ -290,6 +290,13 @@ int main(int, char**)
     ImGuiIO& io = ImGui::GetIO();
     (void)io;
 
+    // Configure font at higher resolution for better SDF quality
+    ImFontConfig fontConfig;
+    fontConfig.SizePixels = 13.0f;  // defualt size (changing could increase SDF quality)
+    fontConfig.OversampleH = 1;     // Disable oversampling (we're doing SDF)
+    fontConfig.OversampleV = 1;
+    io.Fonts->AddFontDefault(&fontConfig);
+
     // Setup Dear ImGui style
     ImGui::StyleColorsDark();
     // ImGui::StyleColorsClassic();
@@ -320,18 +327,8 @@ int main(int, char**)
     static ImGui::GraphView graphView;
 
     // GPU rendering configuration (set to true to enable GPU-accelerated rendering)
-    bool useGPURendering = false;  // Default: CPU (ImGui) rendering
+    bool useGPURendering = true;  // Enable GPU rendering with SDF text
     GPURenderer gpuRenderer;
-    if (useGPURendering) {
-        bool gpuAvailable = gpuRenderer.Initialize();
-        if (gpuAvailable) {
-            graphView.SetGPURenderer(&gpuRenderer);
-            graphView.SetGPURendering(true);
-            printf("GPU rendering enabled\n");
-        } else {
-            printf("GPU rendering unavailable (requires OpenGL 4.3+)\n");
-        }
-    }
 
     bool nodeSetup = false;
     bool nodesDirty = true;
@@ -411,6 +408,15 @@ int main(int, char**)
                 graphView.SetGPURenderer(&gpuRenderer);
                 graphView.SetGPURendering(true);
                 printf("GPU rendering initialized successfully\n");
+
+                // Complete the dummy frame to force ImGui to build font atlas
+                ImGui::Begin("test");
+                ImGui::End();
+                ImGui::Render();
+                ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+
+                // Now generate SDF atlas from ImGui's bitmap font
+                gpuRenderer.GenerateSDFAtlas();
             } else {
                  printf("GPU rendering unavailable, using CPU path\n");
             }

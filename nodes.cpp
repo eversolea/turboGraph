@@ -666,6 +666,68 @@ namespace ImGui
 			gpuRenderer_->RenderNodeRects(gpuNodes, culling_rect_, world_shift_, scale_);
 		}
 
+		// Render text using SDF atlas (if ready)
+		if (gpuRenderer_->IsSDFReady()) {
+			std::vector<GPUCharData> gpuChars;
+			gpuChars.reserve(nodeViewCache_.size() * 20);  // Rough estimate: 20 chars per node
+
+			ImFontAtlas* atlas = ImGui::GetIO().Fonts;
+			ImFont* font = atlas->Fonts[0];
+			ImFontBaked* fontBaked = font->GetFontBaked(ImGui::GetFontSize());
+
+			for (const auto& pair : nodeViewCache_) {
+				const NodeView* node = pair.second;
+				const GraphData::Node* dataNode = dataModel->GetNode(pair.first);
+				if (!dataNode) continue;
+
+				// Skip invisible or culled nodes
+				if (!culling_rect_.Overlaps(node->area_node_))
+					continue;
+
+				// Get node text (title)
+				const char* text = dataNode->name.c_str();
+				ImVec2 textPos = node->area_node_.Min + ImVec2(8.0f, 4.0f);  // Padding inside node
+
+				// Convert text to character instances
+				float cursorX = textPos.x;
+				float cursorY = textPos.y;
+
+				for (const char* s = text; *s; s++) {
+					unsigned int c = (unsigned int)*s;
+					if (c < 32) continue;  // Skip control characters
+
+					// Get glyph from baked font
+					ImFontGlyph* glyph = fontBaked->FindGlyphNoFallback((ImWchar)c);
+					if (!glyph) continue;
+
+					// Calculate character quad
+					float x0 = cursorX + glyph->X0;
+					float y0 = cursorY + glyph->Y0;
+					float x1 = cursorX + glyph->X1;
+					float y1 = cursorY + glyph->Y1;
+
+					// Skip zero-size glyphs (e.g., space)
+					if (x1 > x0 && y1 > y0) {
+						GPUCharData charData;
+						charData.pos = ImVec2(x0, y0);
+						charData.size = ImVec2(x1 - x0, y1 - y0);
+						charData.uv0 = ImVec2(glyph->U0, glyph->V0);
+						charData.uv1 = ImVec2(glyph->U1, glyph->V1);
+						charData.color = ImGui::GetColorU32(ImVec4(1.0f, 1.0f, 1.0f, 1.0f));  // White text
+						gpuChars.push_back(charData);
+					}
+
+					// Advance cursor
+					cursorX += glyph->AdvanceX;
+				}
+			}
+
+			// Render all characters
+			if (!gpuChars.empty()) {
+				gpuRenderer_->RenderText(gpuChars, culling_rect_, world_shift_, scale_);
+			}
+		}
+
 		ProcessContextMenu();
 	} else {
 		// CPU rendering path (ImGui draw lists)
