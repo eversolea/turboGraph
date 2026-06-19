@@ -54,7 +54,8 @@ public:
 
     // Dirty region detection (for expand/collapse optimization. Defintely more room for optmization)
     ImRect GetNodeBounds(int nodeId) const;
-    std::vector<ImRect> GetChangedRegions(const std::map<int, ImVec2>& oldPositions) const;
+    std::vector<ImRect> GetChangedRegions(const std::map<int, ImVec2>& oldPositions,
+                                           const std::vector<GraphData::Connection>& connections) const;
 
     // Utility
     ImRect GetWorldBounds() const;

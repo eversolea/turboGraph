@@ -535,7 +535,8 @@ ImRect LayoutEngine::GetNodeBounds(int nodeId) const {
     return ImRect(pos, pos + size);
 }
 
-std::vector<ImRect> LayoutEngine::GetChangedRegions(const std::map<int, ImVec2>& oldPositions) const {
+std::vector<ImRect> LayoutEngine::GetChangedRegions(const std::map<int, ImVec2>& oldPositions,
+                                                     const std::vector<GraphData::Connection>& connections) const {
     std::vector<ImRect> regions;
 
     // Detect if this is a single-node drag (skip expensive "new nodes" check)
@@ -566,6 +567,31 @@ std::vector<ImRect> LayoutEngine::GetChangedRegions(const std::map<int, ImVec2>&
                 // New node appeared
                 ImVec2 size = nodeSizes_.at(id);
                 regions.push_back(ImRect(newPos, newPos + size));
+            }
+        }
+    }
+
+    // STEP 2: Add edge bounding boxes for all moved nodes
+    // This fixes the edge culling bug where edges crossing tiles weren't marked dirty
+    for (const auto& [movedNodeId, oldPos] : oldPositions) {
+        // Find all connections involving this moved node
+        for (const auto& conn : connections) {
+            if (conn.sourceNodeId == movedNodeId || conn.targetNodeId == movedNodeId) {
+                // Get source and dest positions
+                ImVec2 srcPos, dstPos;
+
+                if (nodePositions_.count(conn.sourceNodeId) && nodePositions_.count(conn.targetNodeId)) {
+                    srcPos = nodePositions_.at(conn.sourceNodeId);
+                    dstPos = nodePositions_.at(conn.targetNodeId);
+
+                    // Calculate edge bounding box (with control point offset ±50)
+                    float minX = ImMin(srcPos.x, dstPos.x) - 50.0f;
+                    float maxX = ImMax(srcPos.x, dstPos.x) + 50.0f;
+                    float minY = ImMin(srcPos.y, dstPos.y);
+                    float maxY = ImMax(srcPos.y, dstPos.y);
+
+                    regions.push_back(ImRect(ImVec2(minX, minY), ImVec2(maxX, maxY)));
+                }
             }
         }
     }

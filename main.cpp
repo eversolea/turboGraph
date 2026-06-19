@@ -767,8 +767,8 @@ int main(int, char**)
                     float minZoomY = (nodeEditorSize.y * 0.9f) / (float)height;
                     minZoom = ImMin(minZoomX, minZoomY);
 
-                    //Find which regions changed, then mark changed tiles dirty
-                    std::vector<ImRect> changedRegions = layoutEngine->GetChangedRegions(oldPositions);
+                    //Find which regions changed (nodes + edges), then mark changed tiles dirty
+                    std::vector<ImRect> changedRegions = layoutEngine->GetChangedRegions(oldPositions, dataModel->GetConnections());
                     for (const ImRect& region : changedRegions) {
                         tileCache.MarkDirty(region);
                     }
@@ -822,8 +822,8 @@ int main(int, char**)
                             float minZoomY = (nodeEditorSize.y * 0.9f) / (float)height;
                             minZoom = ImMin(minZoomX, minZoomY);
 
-                            //Find which regions changed, mark them dirty
-                            std::vector<ImRect> changedRegions = layoutEngine->GetChangedRegions(oldPositions);
+                            //Find which regions changed (nodes + edges), mark them dirty
+                            std::vector<ImRect> changedRegions = layoutEngine->GetChangedRegions(oldPositions, dataModel->GetConnections());
                             for (const ImRect& region : changedRegions) {
                                 tileCache.MarkDirty(region);
                             }
@@ -861,11 +861,21 @@ int main(int, char**)
             // Drag selected nodes (Left mouse drag)
             if (ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
                 ImVec2 mouseDelta = ImGui::GetIO().MouseDelta / cameraZoom;
+
+                // Track old positions of selected nodes before dragging
+                std::map<int, ImVec2> oldPositions;
+                for (const auto& pair : graphView.nodeViewCache_) {
+                    if (pair.second->state_ & ImGui::NodeStateFlag_Selected) {
+                        oldPositions[pair.first] = layoutEngine->GetNodePosition(pair.first);
+                    }
+                }
+
                 graphView.DragSelectedNodes(mouseDelta);
 
-                // Mark all visible tiles dirty (nodes moved)
-                for (Tile* tile : visibleTiles) {
-                    tile->isDirty = true;
+                // Mark tiles dirty that contain moved nodes + their edges (not all visible tiles!)
+                std::vector<ImRect> changedRegions = layoutEngine->GetChangedRegions(oldPositions, dataModel->GetConnections());
+                for (const ImRect& region : changedRegions) {
+                    tileCache.MarkDirty(region);
                 }
 
                 nodesDirty = true;
