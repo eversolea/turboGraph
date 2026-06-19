@@ -154,8 +154,9 @@ std::vector<Tile*> TileCache::GetVisibleTiles(ImVec2 cameraOffset, float cameraZ
     }
 
     // Calculate visible world rect based on camera
-    // At zoom=1.0, we show the entire world. At zoom=2.0, we show half the world (zoomed in)
-    ImVec2 visibleWorldSize = worldSize / cameraZoom;
+    // At zoom=1.0, viewport shows 1:1 world pixels (1280 screen px = 1280 world px)
+    // At zoom=4.0, viewport shows 1:4 world pixels (1280 screen px = 320 world px, zoomed in)
+    ImVec2 visibleWorldSize = viewportSize / cameraZoom;
     ImVec2 visibleWorldMin = cameraOffset;
     ImVec2 visibleWorldMax = cameraOffset + visibleWorldSize;
 
@@ -170,6 +171,17 @@ std::vector<Tile*> TileCache::GetVisibleTiles(ImVec2 cameraOffset, float cameraZ
     int minTileY = (int)(visibleWorldMin.y / TILE_SIZE);
     int maxTileX = (int)(visibleWorldMax.x / TILE_SIZE);
     int maxTileY = (int)(visibleWorldMax.y / TILE_SIZE);
+
+    // DEBUG: Print visible tile calculation
+    static int debugCounter = 0;
+    if (debugCounter++ % 60 == 0) {  // Print every 60 frames
+        printf("GetVisibleTiles: zoom=%.2f, worldMin=(%.0f,%.0f), worldMax=(%.0f,%.0f)\n",
+               cameraZoom, visibleWorldMin.x, visibleWorldMin.y, visibleWorldMax.x, visibleWorldMax.y);
+        printf("  Tile range: (%d,%d) to (%d,%d) = %dx%d = %d tiles\n",
+               minTileX, minTileY, maxTileX, maxTileY,
+               (maxTileX - minTileX + 1), (maxTileY - minTileY + 1),
+               (maxTileX - minTileX + 1) * (maxTileY - minTileY + 1));
+    }
 
     // Get all visible tiles (create metadata but DON'T allocate GL resources)
     // Allocation happens on-demand during rendering (when nodesDirty=true)

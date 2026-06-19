@@ -748,6 +748,7 @@ int main(int, char**)
                 if (expandedSubgraphId != -1 && ImGui::GetIO().KeyShift) {
                     // Clicked on subgraph boundary - collapse it
                     
+                    //TODO AUSTIN: Don't take snapshot of all nodes (up to 200k!) into oldPositions. Just store the nodes that have collpased, pluse the reappearing parent node. These are the nodes that matter for Getchangedreigons
                     std::map<int, ImVec2> oldPositions = layoutEngine->nodePositions_; //Capture old layout state
                     layoutEngine->CollapseNode(expandedSubgraphId); //Collapse the subgraph
 
@@ -799,6 +800,7 @@ int main(int, char**)
                         // Check if this is an expandable node and Shift is pressed
                         if (clickedNode->isExpandable && ImGui::GetIO().KeyShift) {
 
+                            //TODO AUSTIN: Don't take snapshot of all nodes (up to 200k!) into oldPositions. Just store the nodes that have expanded, pluse the disappearing parent node. These are the nodes that matter for Getchangedreigons
                             //Capture old layout state for dirty region detection
                             std::map<int, ImVec2> oldPositions = layoutEngine->nodePositions_;
 

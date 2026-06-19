@@ -538,30 +538,35 @@ ImRect LayoutEngine::GetNodeBounds(int nodeId) const {
 std::vector<ImRect> LayoutEngine::GetChangedRegions(const std::map<int, ImVec2>& oldPositions) const {
     std::vector<ImRect> regions;
 
-    // Nodes that moved or appeared
-    for (const auto& [id, newPos] : nodePositions_) {
-        if (oldPositions.count(id)) {
-            // Node existed before
-            if (oldPositions.at(id) != newPos) {
+    // Detect if this is a single-node drag (skip expensive "new nodes" check)
+    bool isUpdateADrag = oldPositions.size() == 1;
+
+    //Only iterate through moved nodes
+    for (const auto& [id, oldPos] : oldPositions) {
+        if (nodePositions_.count(id)) {
+            // Node still exists - check if it moved
+            ImVec2 newPos = nodePositions_.at(id);
+            if (oldPos != newPos) {
                 // Node moved - mark both old and new positions dirty
                 ImVec2 size = nodeSizes_.at(id);
-                regions.push_back(ImRect(oldPositions.at(id), oldPositions.at(id) + size));
+                regions.push_back(ImRect(oldPos, oldPos + size));
                 regions.push_back(ImRect(newPos, newPos + size));
             }
-            // else: node didn't move, no change
         } else {
-            // New node appeared (was collapsed, now expanded)
-            ImVec2 size = nodeSizes_.at(id);
-            regions.push_back(ImRect(newPos, newPos + size));
+            // Node disappeared (was expanded, now collapsed)
+            ImVec2 size(nodeWidth_, nodeHeight_);
+            regions.push_back(ImRect(oldPos, oldPos + size));
         }
     }
 
-    // Nodes that disappeared (were expanded, now collapsed)
-    for (const auto& [id, oldPos] : oldPositions) {
-        if (!nodePositions_.count(id)) {
-            // Node no longer in layout - use default size
-            ImVec2 size(nodeWidth_, nodeHeight_);
-            regions.push_back(ImRect(oldPos, oldPos + size));
+    // Check for newly appeared nodes (were collapsed, now expanded), skipping for single-node drag
+    if (!isUpdateADrag) {
+        for (const auto& [id, newPos] : nodePositions_) {
+            if (!oldPositions.count(id)) {
+                // New node appeared
+                ImVec2 size = nodeSizes_.at(id);
+                regions.push_back(ImRect(newPos, newPos + size));
+            }
         }
     }
 
