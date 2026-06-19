@@ -526,14 +526,15 @@ int main(int, char**)
                 // Hard limit: Stop allocation if at tile cache limit
                 int currentAllocated = tileCache.GetAllocatedTileCount();
                 if (currentAllocated >= TileCache::MAX_CACHED_TILES) {
-                    printf("INFO: Reached MAX_CACHED_TILES (%d), stopping tile allocation\n",
-                           TileCache::MAX_CACHED_TILES);
+                    //TODO Austin: Make this warning only display once. Eventually display warning in GUI
+                    //printf("INFO: Reached MAX_CACHED_TILES (%d), stopping tile allocation\n", TileCache::MAX_CACHED_TILES);
                     break;
                 }
 
                 // Check memory BEFORE each allocation (force check, bypass 0.5s throttle)
                 if (!EnforceMemoryLimits(tileCache, totalSystemRAM_GB_cached, SAFETY_MARGIN_GB, true)) {
-                    printf("CRITICAL: Low RAM detected, stopping tile allocation\n");
+                    //TODO Austin: Make this warning only display once. Eventually display warning in GUI
+                    //printf("CRITICAL: Low RAM detected, stopping tile allocation\n");
                     break;
                 }
 

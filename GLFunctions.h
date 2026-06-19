@@ -50,6 +50,7 @@ inline PFNGLUNIFORM1FPROC glUniform1f = nullptr;
 inline PFNGLUNIFORM1IPROC glUniform1i = nullptr;
 inline PFNGLUNIFORM1UIPROC glUniform1ui = nullptr;
 inline PFNGLUNIFORM2FPROC glUniform2f = nullptr;
+inline PFNGLUNIFORM4FPROC glUniform4f = nullptr;
 inline PFNGLUSEPROGRAMPROC glUseProgram = nullptr;
 inline PFNGLVERTEXATTRIBDIVISORPROC glVertexAttribDivisor = nullptr;
 inline PFNGLVERTEXATTRIBPOINTERPROC glVertexAttribPointer = nullptr;
@@ -96,6 +97,7 @@ inline bool InitializeGLFunctions() {
     glUniform1i = (PFNGLUNIFORM1IPROC)SDL_GL_GetProcAddress("glUniform1i");
     glUniform1ui = (PFNGLUNIFORM1UIPROC)SDL_GL_GetProcAddress("glUniform1ui");
     glUniform2f = (PFNGLUNIFORM2FPROC)SDL_GL_GetProcAddress("glUniform2f");
+    glUniform4f = (PFNGLUNIFORM4FPROC)SDL_GL_GetProcAddress("glUniform4f");
     glUseProgram = (PFNGLUSEPROGRAMPROC)SDL_GL_GetProcAddress("glUseProgram");
     glVertexAttribDivisor = (PFNGLVERTEXATTRIBDIVISORPROC)SDL_GL_GetProcAddress("glVertexAttribDivisor");
     glVertexAttribPointer = (PFNGLVERTEXATTRIBPOINTERPROC)SDL_GL_GetProcAddress("glVertexAttribPointer");

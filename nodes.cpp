@@ -2,6 +2,7 @@
 #include "nodes.h"
 #include "TileCache.h"
 #include "GPURenderer.h"
+#include <algorithm>
 
 namespace ImGui
 {
@@ -573,29 +574,36 @@ namespace ImGui
 			connectionCacheValid_ = true;
 		}
 
-		// Convert connections to GPU format (world-space coordinates)
-		std::vector<GPUEdgeData> gpuEdges;
-		gpuEdges.reserve(nodes_connections_.size());
+		// GPU BUILD APPROACH: Upload lightweight connection data (positions + color)
+		// CPU does: quick bbox culling to filter connections
+		// GPU does: control point calc, precise culling, tessellation, rendering
+
+		std::vector<GPUConnectionData> gpuConnections;
+		gpuConnections.reserve(nodes_connections_.size());
 
 		bool use_culling = (culling_rect_.GetWidth() > 0.0f && culling_rect_.GetHeight() > 0.0f);
 
 		for (const auto& conn : nodes_connections_) {
-			// Calculate Bezier control points in world space
-			ImVec2 p1_world = conn.input->pos_;
-			ImVec2 p2_world = p1_world + ImVec2(-50.0f, 0.0f);
-			ImVec2 p4_world = conn.output->pos_;
-			ImVec2 p3_world = p4_world + ImVec2(+50.0f, 0.0f);
+			ImVec2 p1 = conn.input->pos_;
+			ImVec2 p4 = conn.output->pos_;
 
-			// Cull connections: check if edge bounding box overlaps culling rect
+			// CPU-side quick bbox culling (avoid uploading edges outside tile)
 			if (use_culling) {
-				ImVec2 edgeMin(ImMin(ImMin(p1_world.x, p2_world.x), ImMin(p3_world.x, p4_world.x)),
-				               ImMin(ImMin(p1_world.y, p2_world.y), ImMin(p3_world.y, p4_world.y)));
-				ImVec2 edgeMax(ImMax(ImMax(p1_world.x, p2_world.x), ImMax(p3_world.x, p4_world.x)),
-				               ImMax(ImMax(p1_world.y, p2_world.y), ImMax(p3_world.y, p4_world.y)));
-				ImRect edgeBounds(edgeMin, edgeMax);
+				// Quick bbox check (slightly loose, GPU does precise check)
+				float minX = (p1.x < p4.x) ? p1.x : p4.x;
+				float maxX = (p1.x > p4.x) ? p1.x : p4.x;
+				float minY = (p1.y < p4.y) ? p1.y : p4.y;
+				float maxY = (p1.y > p4.y) ? p1.y : p4.y;
 
-				if (!culling_rect_.Overlaps(edgeBounds))
-					continue;
+				// Expand by control point offset (±50 units)
+				minX -= 50.0f;
+				maxX += 50.0f;
+
+				// Check overlap with tile
+				if (maxX < culling_rect_.Min.x || minX > culling_rect_.Max.x ||
+				    maxY < culling_rect_.Min.y || minY > culling_rect_.Max.y) {
+					continue;  // Skip this edge
+				}
 			}
 
 			// Pick color based on connection state
@@ -605,28 +613,27 @@ namespace ImGui
 			else
 				color = ImGui::ColorConvertFloat4ToU32(ImVec4(1.0f, 1.0f, 1.0f, 1.0f));  // White
 
-			GPUEdgeData edge;
-			edge.p1 = p1_world;
-			edge.p2 = p2_world;
-			edge.p3 = p3_world;
-			edge.p4 = p4_world;
-			edge.color = color;
-			// Screen-space thickness: always 3.0 pixels on screen regardless of zoom
-			edge.thickness = 2.0f / scale_;
-			edge.padding[0] = 0.0f;
-			edge.padding[1] = 0.0f;
+			GPUConnectionData gpuConn;
+			gpuConn.p1 = p1;
+			gpuConn.p4 = p4;
+			gpuConn.color = color;
+			gpuConn.thickness = 2.0f / scale_;  // Screen-space thickness
+			gpuConn.padding[0] = 0.0f;
+			gpuConn.padding[1] = 0.0f;
 
-			gpuEdges.push_back(edge);
+			gpuConnections.push_back(gpuConn);
 		}
 
-		// Render edges to current FBO (tile FBO already bound by main.cpp)
-		if (!gpuEdges.empty()) {
-			gpuRenderer_->RenderEdges(gpuEdges, culling_rect_, world_shift_, scale_);
+		// Render edges (GPU builds everything!)
+		if (!gpuConnections.empty()) {
+			gpuRenderer_->RenderEdgesGPUBuild(gpuConnections, culling_rect_, world_shift_, scale_);
 		}
 
 		// Convert nodes to GPU format
 		std::vector<GPUNodeData> gpuNodes;
 		gpuNodes.reserve(nodeViewCache_.size());
+
+		// use_culling already defined above for edge culling
 
 		for (const auto& pair : nodeViewCache_) {
 			const NodeView* node = pair.second;

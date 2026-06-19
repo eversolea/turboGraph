@@ -20,6 +20,8 @@ GPURenderer::GPURenderer()
     , edgeDataBuffer_(0)
     , edgeVertexBuffer_(0)
     , nodeDataBuffer_(0)
+    , connectionBuffer_(0)
+    , gpuBuildComputeProgram_(0)
     , textDataBuffer_(0)
     , edgeVAO_(0)
     , nodeVAO_(0)
@@ -29,6 +31,7 @@ GPURenderer::GPURenderer()
     , maxEdges_(0)
     , maxNodes_(0)
     , maxChars_(0)
+    , maxConnections_(0)
 {
 }
 
@@ -36,11 +39,13 @@ GPURenderer::~GPURenderer() {
     // Cleanup OpenGL resources
     if (bezierComputeProgram_) glDeleteProgram(bezierComputeProgram_);
     if (sdfGenerateProgram_) glDeleteProgram(sdfGenerateProgram_);
+    if (gpuBuildComputeProgram_) glDeleteProgram(gpuBuildComputeProgram_);
     if (edgeRenderProgram_) glDeleteProgram(edgeRenderProgram_);
     if (nodeRenderProgram_) glDeleteProgram(nodeRenderProgram_);
     if (textRenderProgram_) glDeleteProgram(textRenderProgram_);
     if (edgeDataBuffer_) glDeleteBuffers(1, &edgeDataBuffer_);
     if (edgeVertexBuffer_) glDeleteBuffers(1, &edgeVertexBuffer_);
+    if (connectionBuffer_) glDeleteBuffers(1, &connectionBuffer_);
     if (nodeDataBuffer_) glDeleteBuffers(1, &nodeDataBuffer_);
     if (textDataBuffer_) glDeleteBuffers(1, &textDataBuffer_);
     if (edgeVAO_) glDeleteVertexArrays(1, &edgeVAO_);
@@ -71,6 +76,7 @@ bool GPURenderer::Initialize() {
 
     // Load and compile shaders
     std::string bezierComputeSrc = LoadShaderFile("shaders/bezier_compute.glsl");
+    std::string edgeBuildComputeSrc = LoadShaderFile("shaders/edge_build_compute.glsl");
     std::string sdfComputeSrc = LoadShaderFile("shaders/sdf_generate.glsl");
     std::string edgeVertSrc = LoadShaderFile("shaders/edge_render.vert");
     std::string edgeFragSrc = LoadShaderFile("shaders/edge_render.frag");
@@ -79,7 +85,7 @@ bool GPURenderer::Initialize() {
     std::string textVertSrc = LoadShaderFile("shaders/text_render.vert");
     std::string textFragSrc = LoadShaderFile("shaders/text_render.frag");
 
-    if (bezierComputeSrc.empty() || sdfComputeSrc.empty() ||
+    if (bezierComputeSrc.empty() || edgeBuildComputeSrc.empty() || sdfComputeSrc.empty() ||
         edgeVertSrc.empty() || edgeFragSrc.empty() ||
         nodeVertSrc.empty() || nodeFragSrc.empty() ||
         textVertSrc.empty() || textFragSrc.empty()) {
@@ -91,6 +97,13 @@ bool GPURenderer::Initialize() {
     bezierComputeProgram_ = CreateComputeProgram(bezierComputeSrc.c_str());
     if (!bezierComputeProgram_) {
         printf("ERROR: Failed to compile Bezier compute shader\n");
+        return false;
+    }
+
+    // Compile edge build compute shader (GPU edge building)
+    gpuBuildComputeProgram_ = CreateComputeProgram(edgeBuildComputeSrc.c_str());
+    if (!gpuBuildComputeProgram_) {
+        printf("ERROR: Failed to compile edge build compute shader\n");
         return false;
     }
 
@@ -155,12 +168,18 @@ bool GPURenderer::Initialize() {
     // Create buffers (initial capacity: 10K edges, 10K nodes)
     glGenBuffers(1, &edgeDataBuffer_);
     glGenBuffers(1, &edgeVertexBuffer_);
+    glGenBuffers(1, &connectionBuffer_);
 
     maxEdges_ = 5000;
+    maxConnections_ = 5000;
 
-    // Edge data buffer (input to compute shader)
+    // Edge data buffer (input to compute shader - used by OLD RenderEdges() and NEW RenderEdgesGPUBuild())
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, edgeDataBuffer_);
     glBufferData(GL_SHADER_STORAGE_BUFFER, maxEdges_ * sizeof(GPUEdgeData), nullptr, GL_DYNAMIC_DRAW);
+
+    // NEW: Connection buffer (lightweight positions for GPU building)
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, connectionBuffer_);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, maxConnections_ * sizeof(GPUConnectionData), nullptr, GL_DYNAMIC_DRAW);
 
     // Edge vertex buffer (output from compute shader, input to vertex shader)
     // Each edge generates 16 segments × 2 triangles per segment × 3 vertices per triangle = 96 vertices
@@ -307,6 +326,7 @@ bool GPURenderer::Initialize() {
     isSupported_ = true;
     printf("GPU Renderer: Initialized successfully\n");
     printf("  Max edges: %zu, Max nodes: %zu, Max chars: %zu\n", maxEdges_, maxNodes_, maxChars_);
+    printf("  Max connections: %zu\n", maxConnections_);
 
     return true;
 }
@@ -364,6 +384,90 @@ void GPURenderer::RenderEdges(const std::vector<GPUEdgeData>& edges,
 
     // Draw all edges (96 vertices per edge: 16 segments × 2 triangles × 3 verts)
     size_t vertexCount = edges.size() * 16 * 2 * 3;
+    glDrawArrays(GL_TRIANGLES, 0, (GLsizei)vertexCount);
+
+    glBindVertexArray(0);
+    glFlush();
+}
+
+void GPURenderer::RenderEdgesGPUBuild(const std::vector<GPUConnectionData>& connections,
+                                       const ImRect& cullingRect,
+                                       const ImVec2& worldShift,
+                                       float scale) {
+    if (!isSupported_ || connections.empty()) return;
+
+    // Set up OpenGL state for alpha blending
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_CULL_FACE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+    // Resize connection buffer if needed
+    if (connections.size() > maxConnections_) {
+        printf("GPU Renderer: Resizing connection buffer (%zu → %zu)\n", maxConnections_, connections.size());
+        maxConnections_ = connections.size() * 2;
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, connectionBuffer_);
+        glBufferData(GL_SHADER_STORAGE_BUFFER, maxConnections_ * sizeof(GPUConnectionData), nullptr, GL_DYNAMIC_DRAW);
+    }
+
+    // Resize edge data buffer if needed (output of edge_build_compute.glsl)
+    if (connections.size() > maxEdges_) {
+        printf("GPU Renderer: Resizing edge buffers (%zu → %zu)\n", maxEdges_, connections.size());
+        maxEdges_ = connections.size() * 2;
+
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, edgeDataBuffer_);
+        glBufferData(GL_SHADER_STORAGE_BUFFER, maxEdges_ * sizeof(GPUEdgeData), nullptr, GL_DYNAMIC_DRAW);
+
+        size_t vertexCount = maxEdges_ * 16 * 2 * 3;
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, edgeVertexBuffer_);
+        glBufferData(GL_SHADER_STORAGE_BUFFER, vertexCount * 24, nullptr, GL_DYNAMIC_DRAW);
+    }
+
+    // Upload connection data (positions + color/thickness)
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, connectionBuffer_);
+    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, connections.size() * sizeof(GPUConnectionData), connections.data());
+
+    // Step 1: Run edge_build_compute.glsl to build EdgeData from connections
+    // GPU does: control point calc (p2=p1+(-50,0), p3=p4+(50,0)), bbox calc, culling
+    glUseProgram(gpuBuildComputeProgram_);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, connectionBuffer_);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, edgeDataBuffer_);  // Output
+
+    GLint numConnectionsLoc = glGetUniformLocation(gpuBuildComputeProgram_, "numConnections");
+    GLint cullingRectLoc = glGetUniformLocation(gpuBuildComputeProgram_, "cullingRect");
+    GLint useCullingLoc = glGetUniformLocation(gpuBuildComputeProgram_, "useCulling");
+
+    glUniform1ui(numConnectionsLoc, (GLuint)connections.size());
+    glUniform4f(cullingRectLoc, cullingRect.Min.x, cullingRect.Min.y, cullingRect.Max.x, cullingRect.Max.y);
+    glUniform1i(useCullingLoc, 1);  // Enable culling
+
+    GLuint numWorkGroups = ((GLuint)connections.size() + 255) / 256;
+    glDispatchCompute(numWorkGroups, 1, 1);
+    glMemoryBarrier(GL_SHADER_STORAGE_BUFFER_BIT);
+
+    // Step 2: Run bezier_compute.glsl to generate vertices from EdgeData
+    glUseProgram(bezierComputeProgram_);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, edgeDataBuffer_);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, edgeVertexBuffer_);
+
+    GLint numEdgesLoc = glGetUniformLocation(bezierComputeProgram_, "numEdges");
+    glUniform1ui(numEdgesLoc, (GLuint)connections.size());
+
+    glDispatchCompute(numWorkGroups, 1, 1);
+    glMemoryBarrier(GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT);
+
+    // Step 3: Render edges with shader
+    glUseProgram(edgeRenderProgram_);
+    glUniform2f(glGetUniformLocation(edgeRenderProgram_, "worldShift"), worldShift.x, worldShift.y);
+    glUniform1f(glGetUniformLocation(edgeRenderProgram_, "scale"), scale);
+
+    // Rebind buffer as GL_ARRAY_BUFFER for VAO
+    glBindBuffer(GL_ARRAY_BUFFER, edgeVertexBuffer_);
+    glBindVertexArray(edgeVAO_);
+
+    // Draw all edges (96 vertices per edge)
+    size_t vertexCount = connections.size() * 16 * 2 * 3;
     glDrawArrays(GL_TRIANGLES, 0, (GLsizei)vertexCount);
 
     glBindVertexArray(0);

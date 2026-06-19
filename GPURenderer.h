@@ -21,6 +21,9 @@
 #ifndef GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT
 #define GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT 0x00000001
 #endif
+#ifndef GL_SHADER_STORAGE_BUFFER_BIT
+#define GL_SHADER_STORAGE_BUFFER_BIT 0x00002000
+#endif
 
 // Forward declarations
 namespace GraphData { class DataModel; }
@@ -33,6 +36,15 @@ struct GPUEdgeData {
     uint32_t color;          // ABGR packed color
     float thickness;
     float padding[2];        // Align to 16 bytes
+};
+
+// NEW: Lightweight connection data for GPU edge building (positions embedded, no lookup needed)
+struct GPUConnectionData {
+    ImVec2 p1;               // Start position (output connector on source node)
+    ImVec2 p4;               // End position (input connector on dest node)
+    uint32_t color;          // ABGR packed color
+    float thickness;
+    float padding[2];        // Align to 32 bytes
 };
 
 // GPU-side node data (uploaded for instanced rendering)
@@ -71,11 +83,17 @@ public:
     // Check if SDF atlas is ready for text rendering
     bool IsSDFReady() const { return fontAtlasSDF_ != 0; }
 
-    // Render edges to currently bound FBO
+    // Render edges to currently bound FBO (OLD: CPU pre-builds edge data)
     void RenderEdges(const std::vector<GPUEdgeData>& edges,
                      const ImRect& cullingRect,
                      const ImVec2& worldShift,
                      float scale);
+
+    // NEW: Render edges with GPU building (GPU does control points, bbox, culling, edge data)
+    void RenderEdgesGPUBuild(const std::vector<GPUConnectionData>& connections,
+                             const ImRect& cullingRect,
+                             const ImVec2& worldShift,
+                             float scale);
 
     // Render node rectangles to currently bound FBO
     void RenderNodeRects(const std::vector<GPUNodeData>& nodes,
@@ -107,9 +125,13 @@ private:
     GLuint textRenderProgram_;      // Vertex + Fragment shader for SDF text rendering
 
     //SSBO - Shader Storage Buffer Object - GPU buffer that shaders can read/write from
-    GLuint edgeDataBuffer_;         // SSBO: input edge data
+    GLuint edgeDataBuffer_;         // SSBO: input edge data (OLD approach)
     GLuint edgeVertexBuffer_;       // SSBO: output Bezier vertices
     GLuint nodeDataBuffer_;         // SSBO: node instance data
+
+    // NEW: GPU-build buffers
+    GLuint connectionBuffer_;       // SSBO: connection positions (lightweight)
+    GLuint gpuBuildComputeProgram_; // NEW: Compute shader that builds edges from connections
     GLuint textDataBuffer_;         // SSBO: character instance data
 
     //VAO - Vector Array Objects - recipe for vertex shader to interpret buffer
@@ -126,4 +148,7 @@ private:
     size_t maxEdges_;               // Current buffer capacity
     size_t maxNodes_;               // Current buffer capacity
     size_t maxChars_;               // Current buffer capacity for text
+
+    // NEW: GPU-build capacities
+    size_t maxConnections_;
 };
