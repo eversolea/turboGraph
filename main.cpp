@@ -298,7 +298,14 @@ int main(int, char**)
     fontConfig.SizePixels = 13.0f;  // defualt size (changing could increase SDF quality)
     fontConfig.OversampleH = 1;     // Disable oversampling (we're doing SDF)
     fontConfig.OversampleV = 1;
+    // IMPORTANT: Explicitly set glyph ranges to ensure all ASCII characters are included
+    fontConfig.GlyphRanges = io.Fonts->GetGlyphRangesDefault();  // Full ASCII 32-127
     io.Fonts->AddFontDefault(&fontConfig);
+
+    // NOTE: Do NOT call io.Fonts->Build() - modern backends handle this automatically!
+    // Calling Build() manually causes corruption and triggers asserts.
+
+    printf("Font configuration: size=%.1f, glyphs will be pre-loaded before SDF generation\n", fontConfig.SizePixels);
 
     // Setup Dear ImGui style
     ImGui::StyleColorsDark();
@@ -330,7 +337,7 @@ int main(int, char**)
     static ImGui::GraphView graphView;
 
     // GPU rendering configuration (set to true to enable GPU-accelerated rendering)
-    bool useGPURendering = true;  // Enable GPU rendering with SDF text
+    bool useGPURendering = true;  // Enable GPU rendering
     GPURenderer gpuRenderer;
 
     bool nodeSetup = false;
@@ -384,9 +391,9 @@ int main(int, char**)
 
             // Step 1: Create data model (simulated backend)
             dataModel = new GraphData::DataModel();
-            dataModel->CreateNodesGrid(200000);  // 1000 nodes, 33 per row
+            //dataModel->CreateNodesGrid(200000);  // 1000 nodes, 33 per row
             //dataModel->CreateTestHierarchy();  // Simple test: 3 roots + 4 children
-            //dataModel->CreateLargeTestHierarchy();  // Larger test: 11 roots + 8 children
+            dataModel->CreateLargeTestHierarchy();  // Larger test: 11 roots + 8 children
 
             // Step 2: Create layout engine and compute positions
             layoutEngine = new LayoutEngine();
@@ -399,8 +406,8 @@ int main(int, char**)
             layoutEngine->SetNodesPerRow(447); //For Grid
 
             // Choose layout algorithm:
-            layoutEngine->ComputeLayout(*dataModel);          // Grid layout (simple, fast)
-            //layoutEngine->ComputeLayoutLayered(*dataModel);  // Layered layout (hierarchical, reduces crossings)
+            //layoutEngine->ComputeLayout(*dataModel);          // Grid layout (simple, fast)
+            layoutEngine->ComputeLayoutLayered(*dataModel);  // Layered layout (hierarchical, reduces crossings)
 
             // Step 3: Set Architecture pointers
             graphView.SetDataModel(dataModel);
@@ -412,8 +419,13 @@ int main(int, char**)
                 graphView.SetGPURendering(true);
                 printf("GPU rendering initialized successfully\n");
 
-                // Complete the dummy frame to force ImGui to build font atlas
-                ImGui::Begin("test");
+                // Complete the dummy frame to force ImGui to upload font atlas to GPU
+                // IMPORTANT: Render text with ALL ASCII characters to trigger glyph rasterization
+                ImGui::Begin("Glyph Preload");
+                ImGui::Text("Preloading all ASCII glyphs (32-126) for SDF generation:");
+                ImGui::Text(" !\"#$%%&'()*+,-./0123456789:;<=>?");
+                ImGui::Text("@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_");
+                ImGui::Text("`abcdefghijklmnopqrstuvwxyz{|}~");
                 ImGui::End();
                 ImGui::Render();
                 ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());

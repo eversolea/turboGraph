@@ -172,17 +172,6 @@ std::vector<Tile*> TileCache::GetVisibleTiles(ImVec2 cameraOffset, float cameraZ
     int maxTileX = (int)(visibleWorldMax.x / TILE_SIZE);
     int maxTileY = (int)(visibleWorldMax.y / TILE_SIZE);
 
-    // DEBUG: Print visible tile calculation
-    static int debugCounter = 0;
-    if (debugCounter++ % 60 == 0) {  // Print every 60 frames
-        printf("GetVisibleTiles: zoom=%.2f, worldMin=(%.0f,%.0f), worldMax=(%.0f,%.0f)\n",
-               cameraZoom, visibleWorldMin.x, visibleWorldMin.y, visibleWorldMax.x, visibleWorldMax.y);
-        printf("  Tile range: (%d,%d) to (%d,%d) = %dx%d = %d tiles\n",
-               minTileX, minTileY, maxTileX, maxTileY,
-               (maxTileX - minTileX + 1), (maxTileY - minTileY + 1),
-               (maxTileX - minTileX + 1) * (maxTileY - minTileY + 1));
-    }
-
     // Get all visible tiles (create metadata but DON'T allocate GL resources)
     // Allocation happens on-demand during rendering (when nodesDirty=true)
     for (int ty = minTileY; ty <= maxTileY; ty++) {

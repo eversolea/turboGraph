@@ -677,36 +677,43 @@ namespace ImGui
 		// Render text using SDF atlas (if ready)
 		if (gpuRenderer_->IsSDFReady()) {
 			std::vector<GPUCharData> gpuChars;
-			gpuChars.reserve(nodeViewCache_.size() * 20);  // Rough estimate: 20 chars per node
+			gpuChars.reserve(nodeViewCache_.size() * 50);  // Rough estimate: 50 chars per node (title + inputs + outputs)
 
 			ImFontAtlas* atlas = ImGui::GetIO().Fonts;
 			ImFont* font = atlas->Fonts[0];
 			ImFontBaked* fontBaked = font->GetFontBaked(ImGui::GetFontSize());
 
-			for (const auto& pair : nodeViewCache_) {
-				const NodeView* node = pair.second;
-				const GraphData::Node* dataNode = dataModel->GetNode(pair.first);
-				if (!dataNode) continue;
-
-				// Skip invisible or culled nodes
-				if (!culling_rect_.Overlaps(node->area_node_))
-					continue;
-
-				// Get node text (title)
-				const char* text = dataNode->name.c_str();
-				ImVec2 textPos = node->area_node_.Min + ImVec2(8.0f, 4.0f);  // Padding inside node
-
-				// Convert text to character instances
-				float cursorX = textPos.x;
-				float cursorY = textPos.y;
+			// Helper lambda to add text characters to the buffer
+			auto AddTextChars = [&](const char* text, ImVec2 startPos, uint32_t color) {
+				float cursorX = startPos.x;
+				float cursorY = startPos.y;
 
 				for (const char* s = text; *s; s++) {
-					unsigned int c = (unsigned int)*s;
-					if (c < 32) continue;  // Skip control characters
+					unsigned int c = (unsigned int)(unsigned char)*s;  // Cast to unsigned char first!
+					if (c < 32 || c >= 128) continue;  // Skip control characters and non-ASCII (UTF-8 continuation bytes)
 
 					// Get glyph from baked font
 					ImFontGlyph* glyph = fontBaked->FindGlyphNoFallback((ImWchar)c);
-					if (!glyph) continue;
+					if (!glyph) {
+						// DEBUG: Print missing glyphs
+						static int missingCount = 0;
+						if (missingCount++ < 10) {
+							printf("WARNING: Missing glyph for '%c' (code %u) in text '%s'\n", (char)c, c, text);
+						}
+						continue;
+					}
+
+					// DEBUG: Print info for ALL problematic characters: h, q, Q, K, T, ?, ^
+					if (c == 'h' || c == 'q' || c == 'Q' || c == 'K' || c == 'T' || c == '?' || c == '^') {
+						static bool printed[128] = {false};
+						if (!printed[c]) {
+							printf("DEBUG: Problematic char '%c' (code %u) - UV0=(%.6f, %.6f) UV1=(%.6f, %.6f) Size=(%.2f, %.2f) Offset=(%.2f, %.2f) AdvX=%.2f\n",
+							       (char)c, c, glyph->U0, glyph->V0, glyph->U1, glyph->V1,
+							       glyph->X1 - glyph->X0, glyph->Y1 - glyph->Y0,
+							       glyph->X0, glyph->Y0, glyph->AdvanceX);
+							printed[c] = true;
+						}
+					}
 
 					// Calculate character quad
 					float x0 = cursorX + glyph->X0;
@@ -721,12 +728,62 @@ namespace ImGui
 						charData.size = ImVec2(x1 - x0, y1 - y0);
 						charData.uv0 = ImVec2(glyph->U0, glyph->V0);
 						charData.uv1 = ImVec2(glyph->U1, glyph->V1);
-						charData.color = ImGui::GetColorU32(ImVec4(1.0f, 1.0f, 1.0f, 1.0f));  // White text
+						charData.color = color;
+						charData.padding[0] = 0.0f;
+						charData.padding[1] = 0.0f;
+						charData.padding[2] = 0.0f;
 						gpuChars.push_back(charData);
 					}
 
 					// Advance cursor
 					cursorX += glyph->AdvanceX;
+				}
+			};
+
+			for (const auto& pair : nodeViewCache_) {
+				const NodeView* node = pair.second;
+				const GraphData::Node* dataNode = dataModel->GetNode(pair.first);
+				if (!dataNode) continue;
+
+				// Skip invisible or culled nodes
+				if (!culling_rect_.Overlaps(node->area_node_))
+					continue;
+
+				// 1. Render node title
+				const char* titleText = dataNode->name.c_str();
+				ImVec2 titlePos = node->area_node_.Min + ImVec2(8.0f, 4.0f);  // Padding inside node
+				uint32_t whiteColor = ImGui::GetColorU32(ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+				AddTextChars(titleText, titlePos, whiteColor);
+
+				// 2. Render "+" symbol for expandable (collapsed) nodes
+				if (!dataNode->childNodeIds.empty() && layoutEngine && !layoutEngine->IsExpanded(pair.first)) {
+					// Position: right side of title bar, slightly inset
+					float plusSymbolX = node->area_node_.Max.x - 20.0f;  // 20px from right edge
+					float plusSymbolY = node->area_node_.Min.y + 4.0f;   // Same Y as title
+					ImVec2 plusPos = ImVec2(plusSymbolX, plusSymbolY);
+					AddTextChars("+", plusPos, whiteColor);
+				}
+
+				// 3. Render input connector labels
+				for (int input_idx = 0; input_idx < node->inputs_.size(); ++input_idx) {
+					const NodesInput* input = node->inputs_[input_idx];
+					if (input->type_ == ImGuiNodesConnectorType_Invisible)
+						continue;
+
+					// Position matches DrawInput: area_name_.Min
+					ImVec2 inputTextPos = input->area_name_.Min;
+					AddTextChars(input->name_, inputTextPos, whiteColor);
+				}
+
+				// 4. Render output connector labels
+				for (int output_idx = 0; output_idx < node->outputs_.size(); ++output_idx) {
+					const NodesOutput* output = node->outputs_[output_idx];
+					if (output->type_ == ImGuiNodesConnectorType_Invisible)
+						continue;
+
+					// Position matches DrawOutput: area_name_.Min
+					ImVec2 outputTextPos = output->area_name_.Min;
+					AddTextChars(output->name_, outputTextPos, whiteColor);
 				}
 			}
 

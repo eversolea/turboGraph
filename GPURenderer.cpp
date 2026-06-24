@@ -594,6 +594,24 @@ void GPURenderer::GenerateSDFAtlas() {
     ImGuiIO& io = ImGui::GetIO();
     ImFontAtlas* atlas = io.Fonts;
 
+    // PRE-LOAD ALL GLYPHS: Modern ImGui backends use on-demand rasterization
+    // We need to explicitly request all glyphs to trigger rasterization BEFORE reading the texture
+    if (atlas->Fonts.Size > 0) {
+        ImFont* font = atlas->Fonts[0];
+        // Use ImGui's current font size for baked glyphs
+        float fontSize = ImGui::GetFontSize();
+        ImFontBaked* fontBaked = font->GetFontBaked(fontSize);
+
+        printf("Pre-loading ASCII glyphs (32-126) for SDF generation...\n");
+        int loadedCount = 0;
+        for (int c = 32; c <= 126; c++) {
+            if (fontBaked->FindGlyphNoFallback((ImWchar)c)) {
+                loadedCount++;
+            }
+        }
+        printf("  Loaded %d glyphs\n", loadedCount);
+    }
+
     // Get texture ID and dimensions from TexData
     if (!atlas->TexData || !atlas->TexData->TexID) {
         printf("ERROR: ImGui font atlas not uploaded to GPU yet\n");
@@ -604,8 +622,20 @@ void GPURenderer::GenerateSDFAtlas() {
     int atlasWidth = atlas->TexData->Width;
     int atlasHeight = atlas->TexData->Height;
 
-    printf("Font atlas loaded: %dx%d (texture ID=%u), generating SDF...\n",
-           atlasWidth, atlasHeight, fontBitmapTexture);
+    // DEBUG: Check font atlas state
+    printf("  DEBUG: Font atlas has %d fonts\n", atlas->Fonts.Size);
+
+    // Check the actual texture format
+    glBindTexture(GL_TEXTURE_2D, fontBitmapTexture);
+    GLint internalFormat = 0;
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &internalFormat);
+    const char* formatName = "UNKNOWN";
+    if (internalFormat == GL_RGBA8 || internalFormat == GL_RGBA) formatName = "RGBA8";
+    else if (internalFormat == GL_R8 || internalFormat == GL_RED) formatName = "R8";
+    else if (internalFormat == GL_ALPHA || internalFormat == 0x1906) formatName = "ALPHA8";
+
+    printf("Font atlas loaded: %dx%d (texture ID=%u, format=0x%X [%s]), generating SDF...\n",
+           atlasWidth, atlasHeight, fontBitmapTexture, internalFormat, formatName);
 
     // Create SDF output texture (same size as input bitmap)
     glGenTextures(1, &fontAtlasSDF_);
@@ -624,6 +654,38 @@ void GPURenderer::GenerateSDFAtlas() {
     glBindImageTexture(0, fontBitmapTexture, 0, GL_FALSE, 0, GL_READ_ONLY, GL_RGBA8);
     glBindImageTexture(1, fontAtlasSDF_, 0, GL_FALSE, 0, GL_WRITE_ONLY, GL_R8);
 
+    // DEBUG: Verify input texture has actual data
+    {
+        std::vector<unsigned char> testPixels(atlasWidth * atlasHeight * 4);
+        glBindTexture(GL_TEXTURE_2D, fontBitmapTexture);
+        glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, testPixels.data());
+
+        // Check if glyphs 'h' and 'q' have data in the input bitmap
+        int hX = (int)(350.0f), hY = (int)(7.0f);  // h glyph location
+        int qX = (int)(395.0f), qY = (int)(7.0f);  // q glyph location
+
+        int hIdx = (hY * atlasWidth + hX) * 4;
+        int qIdx = (qY * atlasWidth + qX) * 4;
+
+        printf("  DEBUG: Input bitmap check:\n");
+        printf("    Pixel at h (%d,%d): RGBA=(%u,%u,%u,%u)\n",
+               hX, hY, testPixels[hIdx], testPixels[hIdx+1], testPixels[hIdx+2], testPixels[hIdx+3]);
+        printf("    Pixel at q (%d,%d): RGBA=(%u,%u,%u,%u)\n",
+               qX, qY, testPixels[qIdx], testPixels[qIdx+1], testPixels[qIdx+2], testPixels[qIdx+3]);
+
+        // Save input bitmap to file for inspection
+        FILE* f2 = fopen("input_atlas_debug.pgm", "wb");
+        if (f2) {
+            fprintf(f2, "P5\n%d %d\n255\n", atlasWidth, atlasHeight);
+            // Extract alpha channel only
+            for (int i = 0; i < atlasWidth * atlasHeight; i++) {
+                fputc(testPixels[i * 4 + 3], f2);  // Write alpha channel
+            }
+            fclose(f2);
+            printf("    Saved input bitmap to input_atlas_debug.pgm for comparison\n");
+        }
+    }
+
     // Dispatch compute shader (16x16 work groups)
     int numGroupsX = (atlasWidth + 15) / 16;
     int numGroupsY = (atlasHeight + 15) / 16;
@@ -633,6 +695,23 @@ void GPURenderer::GenerateSDFAtlas() {
     glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT);
 
     printf("SDF atlas generated: %dx%d (texture ID=%u)\n", atlasWidth, atlasHeight, fontAtlasSDF_);
+
+    // DEBUG: Save SDF atlas to file for inspection (as PGM format)
+    {
+        std::vector<unsigned char> pixels(atlasWidth * atlasHeight);
+        glBindTexture(GL_TEXTURE_2D, fontAtlasSDF_);
+        glGetTexImage(GL_TEXTURE_2D, 0, GL_RED, GL_UNSIGNED_BYTE, pixels.data());
+
+        FILE* f = fopen("sdf_atlas_debug.pgm", "wb");
+        if (f) {
+            // PGM header (Portable Graymap, binary format)
+            fprintf(f, "P5\n%d %d\n255\n", atlasWidth, atlasHeight);
+            fwrite(pixels.data(), 1, pixels.size(), f);
+            fclose(f);
+            printf("  DEBUG: Saved SDF atlas to sdf_atlas_debug.pgm (%dx%d, open with any image viewer)\n",
+                   atlasWidth, atlasHeight);
+        }
+    }
 }
 
 void GPURenderer::RenderText(const std::vector<GPUCharData>& chars,
