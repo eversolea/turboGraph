@@ -29,6 +29,8 @@ set(SOURCES
     GPURenderer.cpp
     GPURenderer.h
     GLFunctions.h
+    BMFont.cpp
+    BMFont.h
     ${IMGUI_SOURCES}
 )
 
@@ -41,6 +43,11 @@ file(WRITE ${IMGUI_H_PATH} "${IMGUI_H_CONTENT}")
 
 # Create executable
 add_executable(${PROJECT_NAME} ${SOURCES})
+
+# Set Visual Studio working directory to executable directory (where assets are copied)
+set_target_properties(${PROJECT_NAME} PROPERTIES
+    VS_DEBUGGER_WORKING_DIRECTORY "$<TARGET_FILE_DIR:${PROJECT_NAME}>"
+)
 
 # Include directories for ImGui and imnodes headers
 target_include_directories(${PROJECT_NAME} PRIVATE
@@ -68,20 +75,20 @@ add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
     $<TARGET_FILE_DIR:${PROJECT_NAME}>
 )
 
-# Copy shader files to build directory (for running from Visual Studio)
-add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-    "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
-    "${CMAKE_BINARY_DIR}/shaders"
-    COMMENT "Copying shaders to build directory"
-)
-
-# Also copy to executable directory (for running .exe directly)
+# Copy shaders and fonts to executable directory only
+# (Visual Studio: set working directory to $(TargetDir) or run .exe directly)
 add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory
     "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
     $<TARGET_FILE_DIR:${PROJECT_NAME}>/shaders
     COMMENT "Copying shaders to executable directory"
+)
+
+add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+    "${CMAKE_CURRENT_SOURCE_DIR}/font"
+    $<TARGET_FILE_DIR:${PROJECT_NAME}>/font
+    COMMENT "Copying fonts to executable directory"
 )
 
 # If you use additional dependencies (e.g., OpenGL, GLFW), link them here.

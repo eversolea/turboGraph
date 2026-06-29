@@ -577,33 +577,68 @@ uv1 = (1.0, 0.0)  // ImGui bottom-right = OpenGL top-right
 - Visible tiles (zoomed out): 66
 - Visible tiles (zoomed in): ~3-10
 
-### Idle (no interaction, zoomed out)
+
+###Pre-GPU Rendering (Debug)
+
+#### Idle (no interaction, zoomed out)
 
 - **FPS:** 36 (event-driven)
 - **GPU:** ~30%
 - **RAM:** ~17 GB (66 tiles visible = protected from eviction)
 - **Tiles rendered:** 0 (all cached)
 
-### Panning (right drag, zoomed out)
+#### Panning (right drag, zoomed out)
 
 - **FPS:** 36
 - **GPU:** ~90%
 - **RAM:** ~17 GB
 - **Tiles rendered:** 0 (just repositioning cached textures)
 
-### Panning (right drag, zoomed in)
+#### Panning (right drag, zoomed in)
 
 - **FPS:** 45
 - **GPU:** ~90%
 - **RAM:** ~6.7 GB (25 cached tiles, rest evicted)
 - **Tiles rendered:** 0 (just repositioning cached textures)
 
-### Node Editing (left click)
+#### Node Editing (left click)
 
 - **FPS:** 0 initially (re-rendering tiles), 36 (higher if zoomed in) after tiles rendered
 - **GPU:** 100% during re-render, ~90% after cached
 - **RAM:** ~6.7-17 GB depending on zoom
 - **Tiles rendered:** 3-66 depending on zoom level
+
+###Post-GPU Rendering (Debug)
+
+#### Idle (no interaction, zoomed out)
+
+- **FPS:** 63 (event-driven)
+- **GPU:** ~30%
+- **RAM:** ~27 GB (66 tiles visible = protected from eviction)
+- **Tiles rendered:** 0 (all cached)
+
+#### Panning (right drag, zoomed out)
+
+- **FPS:** 92
+- **GPU:** ~95%
+- **RAM:** ~27 GB
+- **Tiles rendered:** 0 (just repositioning cached textures)
+
+#### Panning (right drag, zoomed in)
+
+- **FPS:** 5000
+- **GPU:** ~90%
+- **RAM:** ~6.7 GB (25 cached tiles, rest evicted)
+- **Tiles rendered:** 0 (just repositioning cached textures)
+
+#### Node Editing (left click)
+
+- **FPS:** 2
+- **GPU:** 100% during re-render, ~95% after cached
+- **RAM:** ~27GB
+- **Tiles rendered:** 3-66 depending on zoom level
+
+
 
 ### Scalability
 

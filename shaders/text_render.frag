@@ -20,7 +20,7 @@ void main() {
     float alpha = smoothstep(0.5 - edgeWidth, 0.5 + edgeWidth, dist);
 
     // Apply text color with SDF-derived alpha
-    FragColor = vColor * vec4(1.0, 1.0, 1.0, alpha);
+    FragColor = vec4(vColor.rgb, vColor.a * alpha);
 
     // Discard fully transparent pixels (optimization)
     if (FragColor.a < 0.01) discard;

@@ -4,6 +4,11 @@
 #include <fstream>
 #include <sstream>
 
+// stb_image for loading PNG textures
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_PNG  // Only need PNG support
+#include "stb_image.h"
+
 #ifdef _WIN32
 #include <direct.h>
 #define _getcwd _getcwd
@@ -17,20 +22,24 @@ GPURenderer::GPURenderer()
     , edgeRenderProgram_(0)
     , nodeRenderProgram_(0)
     , textRenderProgram_(0)
+    , circleRenderProgram_(0)
     , edgeDataBuffer_(0)
     , edgeVertexBuffer_(0)
     , nodeDataBuffer_(0)
     , connectionBuffer_(0)
     , gpuBuildComputeProgram_(0)
     , textDataBuffer_(0)
+    , circleDataBuffer_(0)
     , edgeVAO_(0)
     , nodeVAO_(0)
     , textVAO_(0)
+    , circleVAO_(0)
     , fontAtlasSDF_(0)
     , isSupported_(false)
     , maxEdges_(0)
     , maxNodes_(0)
     , maxChars_(0)
+    , maxCircles_(0)
     , maxConnections_(0)
 {
 }
@@ -43,14 +52,17 @@ GPURenderer::~GPURenderer() {
     if (edgeRenderProgram_) glDeleteProgram(edgeRenderProgram_);
     if (nodeRenderProgram_) glDeleteProgram(nodeRenderProgram_);
     if (textRenderProgram_) glDeleteProgram(textRenderProgram_);
+    if (circleRenderProgram_) glDeleteProgram(circleRenderProgram_);
     if (edgeDataBuffer_) glDeleteBuffers(1, &edgeDataBuffer_);
     if (edgeVertexBuffer_) glDeleteBuffers(1, &edgeVertexBuffer_);
     if (connectionBuffer_) glDeleteBuffers(1, &connectionBuffer_);
     if (nodeDataBuffer_) glDeleteBuffers(1, &nodeDataBuffer_);
     if (textDataBuffer_) glDeleteBuffers(1, &textDataBuffer_);
+    if (circleDataBuffer_) glDeleteBuffers(1, &circleDataBuffer_);
     if (edgeVAO_) glDeleteVertexArrays(1, &edgeVAO_);
     if (nodeVAO_) glDeleteVertexArrays(1, &nodeVAO_);
     if (textVAO_) glDeleteVertexArrays(1, &textVAO_);
+    if (circleVAO_) glDeleteVertexArrays(1, &circleVAO_);
     if (fontAtlasSDF_) glDeleteTextures(1, &fontAtlasSDF_);
 }
 
@@ -84,11 +96,14 @@ bool GPURenderer::Initialize() {
     std::string nodeFragSrc = LoadShaderFile("shaders/node_render.frag");
     std::string textVertSrc = LoadShaderFile("shaders/text_render.vert");
     std::string textFragSrc = LoadShaderFile("shaders/text_render.frag");
+    std::string circleVertSrc = LoadShaderFile("shaders/circle_render.vert");
+    std::string circleFragSrc = LoadShaderFile("shaders/circle_render.frag");
 
     if (bezierComputeSrc.empty() || edgeBuildComputeSrc.empty() || sdfComputeSrc.empty() ||
         edgeVertSrc.empty() || edgeFragSrc.empty() ||
         nodeVertSrc.empty() || nodeFragSrc.empty() ||
-        textVertSrc.empty() || textFragSrc.empty()) {
+        textVertSrc.empty() || textFragSrc.empty() ||
+        circleVertSrc.empty() || circleFragSrc.empty()) {
         printf("ERROR: Failed to load shader files\n");
         return false;
     }
@@ -162,6 +177,23 @@ bool GPURenderer::Initialize() {
 
     if (!textRenderProgram_) {
         printf("ERROR: Failed to link text rendering program\n");
+        return false;
+    }
+
+    // Compile circle rendering shaders
+    GLuint circleVert = CompileShader(GL_VERTEX_SHADER, circleVertSrc.c_str());
+    GLuint circleFrag = CompileShader(GL_FRAGMENT_SHADER, circleFragSrc.c_str());
+    if (!circleVert || !circleFrag) {
+        printf("ERROR: Failed to compile circle rendering shaders\n");
+        return false;
+    }
+
+    circleRenderProgram_ = LinkProgram(circleVert, circleFrag);
+    glDeleteShader(circleVert);
+    glDeleteShader(circleFrag);
+
+    if (!circleRenderProgram_) {
+        printf("ERROR: Failed to link circle rendering program\n");
         return false;
     }
 
@@ -323,9 +355,49 @@ bool GPURenderer::Initialize() {
 
     glBindVertexArray(0);
 
+    // Create circle instance data buffer
+    maxCircles_ = 20000;  // Support up to 20k circles (2 per edge: start + end endpoints)
+    glGenBuffers(1, &circleDataBuffer_);
+    glBindBuffer(GL_ARRAY_BUFFER, circleDataBuffer_);
+    glBufferData(GL_ARRAY_BUFFER, maxCircles_ * sizeof(GPUCircleData), nullptr, GL_DYNAMIC_DRAW);
+
+    // Create VAO for circle rendering with instanced attributes
+    // We'll draw 6 vertices (2 triangles) per circle using instancing
+    glGenVertexArrays(1, &circleVAO_);
+    glBindVertexArray(circleVAO_);
+
+    // Reuse the same quad VBO from node/text rendering (already created above)
+    glBindBuffer(GL_ARRAY_BUFFER, quadVBO);
+
+    // Attribute 0: vertex position (per-vertex, not instanced)
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 2 * sizeof(float), (void*)0);
+    glVertexAttribDivisor(0, 0);  // Not instanced
+
+    // Bind instance data buffer for per-circle attributes
+    glBindBuffer(GL_ARRAY_BUFFER, circleDataBuffer_);
+
+    // Attribute 1: circle center (per-instance)
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, sizeof(GPUCircleData), (void*)offsetof(GPUCircleData, center));
+    glVertexAttribDivisor(1, 1);
+
+    // Attribute 2: circle radius (per-instance)
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 1, GL_FLOAT, GL_FALSE, sizeof(GPUCircleData), (void*)offsetof(GPUCircleData, radius));
+    glVertexAttribDivisor(2, 1);
+
+    // Attribute 3: circle color (per-instance)
+    glEnableVertexAttribArray(3);
+    glVertexAttribPointer(3, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof(GPUCircleData), (void*)offsetof(GPUCircleData, color));
+    glVertexAttribDivisor(3, 1);
+
+    glBindVertexArray(0);
+
     isSupported_ = true;
     printf("GPU Renderer: Initialized successfully\n");
-    printf("  Max edges: %zu, Max nodes: %zu, Max chars: %zu\n", maxEdges_, maxNodes_, maxChars_);
+    printf("  Max edges: %zu, Max nodes: %zu, Max chars: %zu, Max circles: %zu\n",
+           maxEdges_, maxNodes_, maxChars_, maxCircles_);
     printf("  Max connections: %zu\n", maxConnections_);
 
     return true;
@@ -579,6 +651,86 @@ GLuint GPURenderer::CreateComputeProgram(const char* source) {
     return program;
 }
 
+bool GPURenderer::LoadSDFAtlas(const char* pngPath, const char* fntPath) {
+    if (!isSupported_) {
+        printf("ERROR: GPU rendering not supported, cannot load SDF atlas\n");
+        return false;
+    }
+
+    if (fontAtlasSDF_) {
+        printf("WARNING: SDF atlas already loaded (ID=%u)\n", fontAtlasSDF_);
+        return false;
+    }
+
+    // Step 1: Load BMFont metrics from .fnt file
+    if (!bmFont_.LoadFromFile(fntPath)) {
+        printf("ERROR: Failed to load BMFont metrics from %s\n", fntPath);
+        return false;
+    }
+
+    // Step 2: Load PNG texture with stb_image
+    int width, height, channels;
+    unsigned char* pixels = stbi_load(pngPath, &width, &height, &channels, 4);  // Load as RGBA
+    if (!pixels) {
+        printf("ERROR: Failed to load SDF atlas texture from %s: %s\n", pngPath, stbi_failure_reason());
+        return false;
+    }
+
+    printf("Loaded SDF atlas: %dx%d (%d channels) from %s\n", width, height, channels, pngPath);
+
+    // Extract alpha channel (where Hiero stores the SDF data)
+    // Hiero exports: RGB=(white), Alpha=(SDF gradient 0-255)
+    std::vector<unsigned char> alphaChannel(width * height);
+    for (int i = 0; i < width * height; i++) {
+        alphaChannel[i] = pixels[i * 4 + 3];  // Extract alpha from RGBA
+    }
+
+    printf("  SDF data extracted from alpha channel\n");
+
+    // Verify dimensions match .fnt file
+    const BMFontInfo& fontInfo = bmFont_.GetInfo();
+    if (width != fontInfo.scaleW || height != fontInfo.scaleH) {
+        printf("WARNING: Texture dimensions (%dx%d) don't match .fnt dimensions (%dx%d)\n",
+               width, height, fontInfo.scaleW, fontInfo.scaleH);
+    }
+
+    // Step 3: Upload alpha channel (SDF data) to GPU as single-channel texture
+    glGenTextures(1, &fontAtlasSDF_);
+    glBindTexture(GL_TEXTURE_2D, fontAtlasSDF_);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, width, height, 0, GL_RED, GL_UNSIGNED_BYTE, alphaChannel.data());
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+
+    // DEBUG: Sample alpha channel values from glyph area
+    printf("  DEBUG: Sampling alpha channel (SDF data) from glyph area:\n");
+    for (int row = 0; row < 3; row++) {
+        int y = row * 30 + 20;  // Sample rows 20, 50, 80
+        printf("    Row y=%d: ", y);
+        for (int col = 0; col < 5; col++) {
+            int x = col * 100 + 50;  // Sample columns
+            int idx = y * width + x;
+            printf("x=%d:alpha=%u  ", x, alphaChannel[idx]);
+        }
+        printf("\n");
+    }
+
+    // Free CPU-side image data
+    stbi_image_free(pixels);
+
+    printf("SDF atlas uploaded to GPU (texture ID=%u)\n", fontAtlasSDF_);
+    return true;
+}
+
+const BMGlyph* GPURenderer::GetGlyph(int charCode) const {
+    return bmFont_.GetGlyph(charCode);
+}
+
+// DEPRECATED: Use LoadSDFAtlas instead
+// This function generates SDF atlas from ImGui's bitmap font at runtime.
+// Replaced by LoadSDFAtlas which loads pre-generated SDF atlas from Hiero.
+/*
 void GPURenderer::GenerateSDFAtlas() {
     if (!isSupported_) {
         printf("ERROR: GPU rendering not supported, cannot generate SDF atlas\n");
@@ -713,6 +865,7 @@ void GPURenderer::GenerateSDFAtlas() {
         }
     }
 }
+*/
 
 void GPURenderer::RenderText(const std::vector<GPUCharData>& chars,
                               const ImRect& cullingRect,
@@ -755,6 +908,56 @@ void GPURenderer::RenderText(const std::vector<GPUCharData>& chars,
     glBindVertexArray(textVAO_);
     glDrawArraysInstanced(GL_TRIANGLES, 0, 6, (GLsizei)chars.size());  // 6 vertices per quad, N instances
     glBindVertexArray(0);
+}
+
+void GPURenderer::RenderCircles(const std::vector<GPUCircleData>& circles,
+                                 const ImRect& cullingRect,
+                                 const ImVec2& worldShift,
+                                 float scale) {
+    if (!isSupported_ || circles.empty()) return;
+
+    // DEBUG: Print render call info (once)
+    static bool printedRender = false;
+    if (!printedRender) {
+        printf("DEBUG: RenderCircles called with %zu circles\n", circles.size());
+        printf("  worldShift=(%.1f,%.1f) scale=%.2f\n", worldShift.x, worldShift.y, scale);
+        printf("  circleRenderProgram_=%u circleVAO_=%u circleDataBuffer_=%u\n",
+               circleRenderProgram_, circleVAO_, circleDataBuffer_);
+        printedRender = true;
+    }
+
+    // Set up OpenGL state
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_CULL_FACE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+    // Resize buffer if needed
+    if (circles.size() > maxCircles_) {
+        maxCircles_ = circles.size() * 2;
+        glBindBuffer(GL_ARRAY_BUFFER, circleDataBuffer_);
+        glBufferData(GL_ARRAY_BUFFER, maxCircles_ * sizeof(GPUCircleData), nullptr, GL_DYNAMIC_DRAW);
+    }
+
+    // Upload circle data
+    glBindBuffer(GL_ARRAY_BUFFER, circleDataBuffer_);
+    glBufferSubData(GL_ARRAY_BUFFER, 0, circles.size() * sizeof(GPUCircleData), circles.data());
+
+    // Render circles with instanced drawing
+    glUseProgram(circleRenderProgram_);
+    glUniform2f(glGetUniformLocation(circleRenderProgram_, "worldShift"), worldShift.x, worldShift.y);
+    glUniform1f(glGetUniformLocation(circleRenderProgram_, "scale"), scale);
+
+    glBindVertexArray(circleVAO_);
+    glDrawArraysInstanced(GL_TRIANGLES, 0, 6, (GLsizei)circles.size());  // 6 vertices per quad, N instances
+    glBindVertexArray(0);
+
+    // Check for OpenGL errors
+    GLenum err = glGetError();
+    if (err != GL_NO_ERROR) {
+        printf("ERROR: OpenGL error in RenderCircles: 0x%X\n", err);
+    }
 }
 
 std::string GPURenderer::LoadShaderFile(const char* filepath) {

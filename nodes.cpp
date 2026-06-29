@@ -629,6 +629,50 @@ namespace ImGui
 			gpuRenderer_->RenderEdgesGPUBuild(gpuConnections, culling_rect_, world_shift_, scale_);
 		}
 
+		// Build circle endpoint data from edges
+		std::vector<GPUCircleData> gpuCircles;
+		gpuCircles.reserve(gpuConnections.size() * 2);  // 2 circles per edge (start + end)
+
+		for (const auto& conn : gpuConnections) {
+			// Calculate circle radius to match ImGui's connector dot size
+			float dotRadius = (ImGuiNodesConnectorDotDiameter * 0.5f) * 19.0f;  
+
+			// Start point circle (p1)
+			GPUCircleData startCircle;
+			startCircle.center = conn.p1;
+			startCircle.radius = dotRadius;
+			startCircle.color = conn.color;
+			startCircle.padding[0] = 0.0f;
+			startCircle.padding[1] = 0.0f;
+			gpuCircles.push_back(startCircle);
+
+			// End point circle (p4)
+			GPUCircleData endCircle;
+			endCircle.center = conn.p4;
+			endCircle.radius = dotRadius;
+			endCircle.color = conn.color;
+			endCircle.padding[0] = 0.0f;
+			endCircle.padding[1] = 0.0f;
+			gpuCircles.push_back(endCircle);
+		}
+
+		// DEBUG: Print first circle data (once)
+		static bool printedCircles = false;
+		if (!printedCircles && !gpuCircles.empty()) {
+			printf("DEBUG: Rendering %zu circles\n", gpuCircles.size());
+			for (int i = 0; i < 3 && i < gpuCircles.size(); i++) {
+				const GPUCircleData& c = gpuCircles[i];
+				// Decode color bytes (ABGR format)
+				unsigned char r = (c.color >> 0) & 0xFF;
+				unsigned char g = (c.color >> 8) & 0xFF;
+				unsigned char b = (c.color >> 16) & 0xFF;
+				unsigned char a = (c.color >> 24) & 0xFF;
+				printf("  Circle %d: center=(%.1f,%.1f) radius=%.1f color=0x%08X (R=%u G=%u B=%u A=%u)\n",
+				       i, c.center.x, c.center.y, c.radius, c.color, r, g, b, a);
+			}
+			printedCircles = true;
+		}
+
 		// Convert nodes to GPU format
 		std::vector<GPUNodeData> gpuNodes;
 		gpuNodes.reserve(nodeViewCache_.size());
@@ -679,9 +723,8 @@ namespace ImGui
 			std::vector<GPUCharData> gpuChars;
 			gpuChars.reserve(nodeViewCache_.size() * 50);  // Rough estimate: 50 chars per node (title + inputs + outputs)
 
-			ImFontAtlas* atlas = ImGui::GetIO().Fonts;
-			ImFont* font = atlas->Fonts[0];
-			ImFontBaked* fontBaked = font->GetFontBaked(ImGui::GetFontSize());
+			
+			const float FONT_SCALE = 18.0f / 32.0f; //32 is the original SDF glyph font size from the .png
 
 			// Helper lambda to add text characters to the buffer
 			auto AddTextChars = [&](const char* text, ImVec2 startPos, uint32_t color) {
@@ -692,8 +735,8 @@ namespace ImGui
 					unsigned int c = (unsigned int)(unsigned char)*s;  // Cast to unsigned char first!
 					if (c < 32 || c >= 128) continue;  // Skip control characters and non-ASCII (UTF-8 continuation bytes)
 
-					// Get glyph from baked font
-					ImFontGlyph* glyph = fontBaked->FindGlyphNoFallback((ImWchar)c);
+					// Get glyph from BMFont (pre-generated SDF atlas)
+					const BMGlyph* glyph = gpuRenderer_->GetGlyph(c);
 					if (!glyph) {
 						// DEBUG: Print missing glyphs
 						static int missingCount = 0;
@@ -703,31 +746,20 @@ namespace ImGui
 						continue;
 					}
 
-					// DEBUG: Print info for ALL problematic characters: h, q, Q, K, T, ?, ^
-					if (c == 'h' || c == 'q' || c == 'Q' || c == 'K' || c == 'T' || c == '?' || c == '^') {
-						static bool printed[128] = {false};
-						if (!printed[c]) {
-							printf("DEBUG: Problematic char '%c' (code %u) - UV0=(%.6f, %.6f) UV1=(%.6f, %.6f) Size=(%.2f, %.2f) Offset=(%.2f, %.2f) AdvX=%.2f\n",
-							       (char)c, c, glyph->U0, glyph->V0, glyph->U1, glyph->V1,
-							       glyph->X1 - glyph->X0, glyph->Y1 - glyph->Y0,
-							       glyph->X0, glyph->Y0, glyph->AdvanceX);
-							printed[c] = true;
-						}
-					}
-
-					// Calculate character quad
-					float x0 = cursorX + glyph->X0;
-					float y0 = cursorY + glyph->Y0;
-					float x1 = cursorX + glyph->X1;
-					float y1 = cursorY + glyph->Y1;
+					// Calculate character quad (BMFont uses xoffset/yoffset instead of X0/Y0)
+					// Apply font scaling to match desired UI size
+					float x0 = cursorX + (glyph->xoffset * FONT_SCALE);
+					float y0 = cursorY + (glyph->yoffset * FONT_SCALE);
+					float x1 = x0 + (glyph->width * FONT_SCALE);
+					float y1 = y0 + (glyph->height * FONT_SCALE);
 
 					// Skip zero-size glyphs (e.g., space)
-					if (x1 > x0 && y1 > y0) {
+					if (glyph->width > 0 && glyph->height > 0) {
 						GPUCharData charData;
 						charData.pos = ImVec2(x0, y0);
 						charData.size = ImVec2(x1 - x0, y1 - y0);
-						charData.uv0 = ImVec2(glyph->U0, glyph->V0);
-						charData.uv1 = ImVec2(glyph->U1, glyph->V1);
+						charData.uv0 = glyph->uv0;
+						charData.uv1 = glyph->uv1;
 						charData.color = color;
 						charData.padding[0] = 0.0f;
 						charData.padding[1] = 0.0f;
@@ -735,8 +767,8 @@ namespace ImGui
 						gpuChars.push_back(charData);
 					}
 
-					// Advance cursor
-					cursorX += glyph->AdvanceX;
+					// Advance cursor (also scaled)
+					cursorX += (glyph->xadvance * FONT_SCALE);
 				}
 			};
 
@@ -749,11 +781,24 @@ namespace ImGui
 				if (!culling_rect_.Overlaps(node->area_node_))
 					continue;
 
+				// DEBUG: Print color being used (once)
+				static bool printedColor = false;
+				if (!printedColor) {
+					uint32_t whiteColor = ImGui::GetColorU32(ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+					ImVec4 colorVec = ImGui::ColorConvertU32ToFloat4(whiteColor);
+					printf("DEBUG: Text color RGBA = (%.2f, %.2f, %.2f, %.2f), packed = 0x%08X\n",
+					       colorVec.x, colorVec.y, colorVec.z, colorVec.w, whiteColor);
+					printedColor = true;
+				}
+
+				// Use dark text color for readability on light gray nodes
+				// RGB(0.15, 0.15, 0.15) = dark gray, almost black
+				uint32_t textColor = ImGui::GetColorU32(ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+
 				// 1. Render node title
 				const char* titleText = dataNode->name.c_str();
 				ImVec2 titlePos = node->area_node_.Min + ImVec2(8.0f, 4.0f);  // Padding inside node
-				uint32_t whiteColor = ImGui::GetColorU32(ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
-				AddTextChars(titleText, titlePos, whiteColor);
+				AddTextChars(titleText, titlePos, textColor);
 
 				// 2. Render "+" symbol for expandable (collapsed) nodes
 				if (!dataNode->childNodeIds.empty() && layoutEngine && !layoutEngine->IsExpanded(pair.first)) {
@@ -761,7 +806,7 @@ namespace ImGui
 					float plusSymbolX = node->area_node_.Max.x - 20.0f;  // 20px from right edge
 					float plusSymbolY = node->area_node_.Min.y + 4.0f;   // Same Y as title
 					ImVec2 plusPos = ImVec2(plusSymbolX, plusSymbolY);
-					AddTextChars("+", plusPos, whiteColor);
+					AddTextChars("+", plusPos, textColor);
 				}
 
 				// 3. Render input connector labels
@@ -772,7 +817,7 @@ namespace ImGui
 
 					// Position matches DrawInput: area_name_.Min
 					ImVec2 inputTextPos = input->area_name_.Min;
-					AddTextChars(input->name_, inputTextPos, whiteColor);
+					AddTextChars(input->name_, inputTextPos, textColor);
 				}
 
 				// 4. Render output connector labels
@@ -783,14 +828,34 @@ namespace ImGui
 
 					// Position matches DrawOutput: area_name_.Min
 					ImVec2 outputTextPos = output->area_name_.Min;
-					AddTextChars(output->name_, outputTextPos, whiteColor);
+					AddTextChars(output->name_, outputTextPos, textColor);
 				}
+			}
+
+			// DEBUG: Print first few characters being rendered (once)
+			static bool printedChars = false;
+			if (!printedChars && !gpuChars.empty()) {
+				printf("DEBUG: First 3 characters being rendered:\n");
+				for (int i = 0; i < 3 && i < gpuChars.size(); i++) {
+					const GPUCharData& ch = gpuChars[i];
+					ImVec4 colorVec = ImGui::ColorConvertU32ToFloat4(ch.color);
+					printf("  Char %d: pos=(%.1f,%.1f) size=(%.1f,%.1f) uv0=(%.3f,%.3f) uv1=(%.3f,%.3f) color=RGBA(%.2f,%.2f,%.2f,%.2f)\n",
+					       i, ch.pos.x, ch.pos.y, ch.size.x, ch.size.y,
+					       ch.uv0.x, ch.uv0.y, ch.uv1.x, ch.uv1.y,
+					       colorVec.x, colorVec.y, colorVec.z, colorVec.w);
+				}
+				printedChars = true;
 			}
 
 			// Render all characters
 			if (!gpuChars.empty()) {
 				gpuRenderer_->RenderText(gpuChars, culling_rect_, world_shift_, scale_);
 			}
+		}
+
+		// Render circle endpoints LAST (on top of everything)
+		if (!gpuCircles.empty()) {
+			gpuRenderer_->RenderCircles(gpuCircles, culling_rect_, world_shift_, scale_);
 		}
 
 		ProcessContextMenu();

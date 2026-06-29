@@ -10,6 +10,7 @@
 #include <imgui_internal.h>  // For ImRect
 #include <vector>
 #include <string>
+#include "BMFont.h"  // BMFont parser for SDF fonts
 
 // OpenGL 4.3+ constants (not in OpenGL 3.0 headers)
 #ifndef GL_COMPUTE_SHADER
@@ -69,6 +70,14 @@ struct GPUCharData {
     float padding[3];        // Align to 48 bytes
 };
 
+// Per-circle instance data for edge endpoint rendering
+struct GPUCircleData {
+    ImVec2 center;           // Circle center in world space
+    float radius;            // Circle radius in pixels
+    uint32_t color;          // Circle color (ABGR)
+    float padding[2];        // Align to 16 bytes
+};
+
 class GPURenderer {
 public:
     GPURenderer();
@@ -77,11 +86,17 @@ public:
     // Initialize GPU resources (call after OpenGL context is created)
     bool Initialize();
 
-    // Generate SDF atlas from ImGui's bitmap font (call after first ImGui::NewFrame)
+    // Load SDF atlas from pre-generated BMFont files
+    bool LoadSDFAtlas(const char* pngPath, const char* fntPath);
+
+    // DEPRECATED: Generate SDF atlas from ImGui's bitmap font (use LoadSDFAtlas instead)
     void GenerateSDFAtlas();
 
     // Check if SDF atlas is ready for text rendering
     bool IsSDFReady() const { return fontAtlasSDF_ != 0; }
+
+    // Get glyph for character code (returns nullptr if not found)
+    const BMGlyph* GetGlyph(int charCode) const;
 
     // Render edges to currently bound FBO (OLD: CPU pre-builds edge data)
     void RenderEdges(const std::vector<GPUEdgeData>& edges,
@@ -107,6 +122,12 @@ public:
                     const ImVec2& worldShift,
                     float scale);
 
+    // Render circles (for edge endpoints) to currently bound FBO
+    void RenderCircles(const std::vector<GPUCircleData>& circles,
+                       const ImRect& cullingRect,
+                       const ImVec2& worldShift,
+                       float scale);
+
     // Check if GPU rendering is supported
     bool IsSupported() const { return isSupported_; }
 
@@ -123,6 +144,7 @@ private:
     GLuint edgeRenderProgram_;      // Vertex + Fragment shader for edge rendering
     GLuint nodeRenderProgram_;      // Vertex + Fragment shader for node rendering
     GLuint textRenderProgram_;      // Vertex + Fragment shader for SDF text rendering
+    GLuint circleRenderProgram_;    // Vertex + Fragment shader for circle rendering
 
     //SSBO - Shader Storage Buffer Object - GPU buffer that shaders can read/write from
     GLuint edgeDataBuffer_;         // SSBO: input edge data (OLD approach)
@@ -133,14 +155,17 @@ private:
     GLuint connectionBuffer_;       // SSBO: connection positions (lightweight)
     GLuint gpuBuildComputeProgram_; // NEW: Compute shader that builds edges from connections
     GLuint textDataBuffer_;         // SSBO: character instance data
+    GLuint circleDataBuffer_;       // SSBO: circle instance data
 
     //VAO - Vector Array Objects - recipe for vertex shader to interpret buffer
     GLuint edgeVAO_;                // VAO for edge rendering
     GLuint nodeVAO_;                // VAO for node rendering
     GLuint textVAO_;                // VAO for text rendering
+    GLuint circleVAO_;              // VAO for circle rendering
 
-    // Font textures
-    GLuint fontAtlasSDF_;           // Generated SDF texture
+    // Font textures and metrics
+    GLuint fontAtlasSDF_;           // SDF texture (loaded from PNG)
+    BMFont bmFont_;                 // Font metrics (loaded from .fnt file)
 
     bool isSupported_;              // True if OpenGL 4.3+ is available
 
@@ -148,6 +173,7 @@ private:
     size_t maxEdges_;               // Current buffer capacity
     size_t maxNodes_;               // Current buffer capacity
     size_t maxChars_;               // Current buffer capacity for text
+    size_t maxCircles_;             // Current buffer capacity for circles
 
     // NEW: GPU-build capacities
     size_t maxConnections_;

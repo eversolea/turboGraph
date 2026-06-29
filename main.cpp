@@ -285,7 +285,7 @@ int main(int, char**)
         window_flags);
     SDL_GLContext gl_context = SDL_GL_CreateContext(window);
     SDL_GL_MakeCurrent(window, gl_context);
-    SDL_GL_SetSwapInterval(1); // Enable vsync
+    SDL_GL_SetSwapInterval(1); // Enable vsync (disable for fps testing)
 
     // Setup Dear ImGui context
     IMGUI_CHECKVERSION();
@@ -293,19 +293,16 @@ int main(int, char**)
     ImGuiIO& io = ImGui::GetIO();
     (void)io;
 
-    // Configure font at higher resolution for better SDF quality
+    // Configure ImGui UI font (for menus, controls, etc. - NOT for node graph text)
+    // Node graph text uses pre-generated SDF atlas loaded from font.png/font.fnt
     ImFontConfig fontConfig;
-    fontConfig.SizePixels = 13.0f;  // defualt size (changing could increase SDF quality)
-    fontConfig.OversampleH = 1;     // Disable oversampling (we're doing SDF)
+    fontConfig.SizePixels = 13.0f;  // Default UI font size
+    fontConfig.OversampleH = 1;
     fontConfig.OversampleV = 1;
-    // IMPORTANT: Explicitly set glyph ranges to ensure all ASCII characters are included
     fontConfig.GlyphRanges = io.Fonts->GetGlyphRangesDefault();  // Full ASCII 32-127
     io.Fonts->AddFontDefault(&fontConfig);
 
-    // NOTE: Do NOT call io.Fonts->Build() - modern backends handle this automatically!
-    // Calling Build() manually causes corruption and triggers asserts.
-
-    printf("Font configuration: size=%.1f, glyphs will be pre-loaded before SDF generation\n", fontConfig.SizePixels);
+    printf("ImGui UI font configured: size=%.1f (for menus/controls only)\n", fontConfig.SizePixels);
 
     // Setup Dear ImGui style
     ImGui::StyleColorsDark();
@@ -419,19 +416,17 @@ int main(int, char**)
                 graphView.SetGPURendering(true);
                 printf("GPU rendering initialized successfully\n");
 
-                // Complete the dummy frame to force ImGui to upload font atlas to GPU
-                // IMPORTANT: Render text with ALL ASCII characters to trigger glyph rasterization
-                ImGui::Begin("Glyph Preload");
-                ImGui::Text("Preloading all ASCII glyphs (32-126) for SDF generation:");
-                ImGui::Text(" !\"#$%%&'()*+,-./0123456789:;<=>?");
-                ImGui::Text("@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_");
-                ImGui::Text("`abcdefghijklmnopqrstuvwxyz{|}~");
-                ImGui::End();
-                ImGui::Render();
-                ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-
-                // Now generate SDF atlas from ImGui's bitmap font
-                gpuRenderer.GenerateSDFAtlas();
+                // Load pre-generated SDF font atlas from Hiero
+                // TODO: User needs to generate font.png and font.fnt using Hiero first
+                // For now, we'll check if the files exist
+                const char* fontPngPath = "font/froggerForever.png";
+                const char* fontFntPath = "font/froggerForever.fnt";
+                if (!gpuRenderer.LoadSDFAtlas(fontPngPath, fontFntPath)) {
+                    printf("ERROR: Failed to load SDF atlas from %s and %s\n", fontPngPath, fontFntPath);
+                    printf("       Please generate SDF font (using software like Hiero) and place files in the executable directory.\n");
+                    printf("       Falling back to CPU rendering.\n");
+                    graphView.SetGPURendering(false);
+                }
             } else {
                  printf("GPU rendering unavailable, using CPU path\n");
             }
