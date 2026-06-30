@@ -89,9 +89,6 @@ public:
     // Load SDF atlas from pre-generated BMFont files
     bool LoadSDFAtlas(const char* pngPath, const char* fntPath);
 
-    // DEPRECATED: Generate SDF atlas from ImGui's bitmap font (use LoadSDFAtlas instead)
-    void GenerateSDFAtlas();
-
     // Check if SDF atlas is ready for text rendering
     bool IsSDFReady() const { return fontAtlasSDF_ != 0; }
 
@@ -149,7 +146,6 @@ private:
 
     // OpenGL resources
     GLuint bezierComputeProgram_;   // Compute shader for Bezier vertex generation
-    GLuint sdfGenerateProgram_;     // Compute shader for SDF generation
     GLuint edgeRenderProgram_;      // Vertex + Fragment shader for edge rendering
     GLuint nodeRenderProgram_;      // Vertex + Fragment shader for node rendering
     GLuint textRenderProgram_;      // Vertex + Fragment shader for SDF text rendering
