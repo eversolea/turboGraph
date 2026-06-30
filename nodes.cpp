@@ -557,16 +557,26 @@ namespace ImGui
 	scale_ = 1.0f;
 	culling_rect_ = tile->worldBounds;
 
+	// Populate node cache and track expanded parents (needed by both GPU and CPU paths)
+	std::vector<const GraphData::Node*> activeNodes = layoutEngine->GetActiveNodes(*dataModel);
+	std::vector<int> expandedParentIds;  // Track expanded parent nodes for subgraph boundaries
+
+	for (const GraphData::Node* dataNode : activeNodes) {
+		ImVec2 pos = layoutEngine->GetNodePosition(dataNode->id);
+		GetNodeView(*dataNode, pos);  // Populates nodeViewCache_
+
+		// Track if this node's parent is expanded (to draw boundary later)
+		if (dataNode->parentId != -1 && layoutEngine->IsExpanded(dataNode->parentId)) {
+			// Check if we've already added this parent
+			if (std::find(expandedParentIds.begin(), expandedParentIds.end(), dataNode->parentId) == expandedParentIds.end()) {
+				expandedParentIds.push_back(dataNode->parentId);
+			}
+		}
+	}
+
 	// Choose rendering path: GPU or CPU
 	if (useGPURendering_ && gpuRenderer_ && gpuRenderer_->IsSupported()) {
 		// GPU rendering path (OpenGL 4.3+ compute shaders)
-
-		// Populate node cache (same as CPU path ProcessNodes() does)
-		std::vector<const GraphData::Node*> activeNodes = layoutEngine->GetActiveNodes(*dataModel);
-		for (const GraphData::Node* dataNode : activeNodes) {
-			ImVec2 pos = layoutEngine->GetNodePosition(dataNode->id);
-			GetNodeView(*dataNode, pos);  // Populates nodeViewCache_
-		}
 
 		// Rebuild connection cache if needed (same as CPU path)
 		if (!connectionCacheValid_) {
@@ -851,6 +861,43 @@ namespace ImGui
 			if (!gpuChars.empty()) {
 				gpuRenderer_->RenderText(gpuChars, culling_rect_, world_shift_, scale_);
 			}
+		}
+
+		// Render subgraph boundaries (blue rectangles around expanded parent nodes)
+		std::vector<ImRect> subgraphBounds;
+		for (int parentId : expandedParentIds) {
+			const GraphData::Node* parent = dataModel->GetNode(parentId);
+			if (!parent) continue;
+
+			// Calculate bounding box of all children
+			ImVec2 min(FLT_MAX, FLT_MAX);
+			ImVec2 max(-FLT_MAX, -FLT_MAX);
+
+			for (int childId : parent->childNodeIds) {
+				ImRect childBounds = layoutEngine->GetNodeBounds(childId);
+				if (childBounds.GetWidth() > 0) {  // Valid bounds
+					min.x = ImMin(min.x, childBounds.Min.x);
+					min.y = ImMin(min.y, childBounds.Min.y);
+					max.x = ImMax(max.x, childBounds.Max.x);
+					max.y = ImMax(max.y, childBounds.Max.y);
+				}
+			}
+
+			// Add padding around subgraph
+			float padding = 20.0f;
+			min.x -= padding;
+			min.y -= padding;
+			max.x += padding;
+			max.y += padding;
+
+			subgraphBounds.push_back(ImRect(min, max));
+		}
+
+		// Render subgraph bounds (if any)
+		if (!subgraphBounds.empty()) {
+			ImU32 outlineColor = ImGui::ColorConvertFloat4ToU32(ImVec4(0.2f, 0.3f, 0.8f, 0.6f));
+			gpuRenderer_->RenderSubgraphBounds(subgraphBounds, culling_rect_, world_shift_, scale_,
+			                                    outlineColor, 3.0f / scale_);
 		}
 
 		// Render circle endpoints LAST (on top of everything)

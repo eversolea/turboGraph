@@ -960,6 +960,35 @@ void GPURenderer::RenderCircles(const std::vector<GPUCircleData>& circles,
     }
 }
 
+void GPURenderer::RenderSubgraphBounds(const std::vector<ImRect>& bounds,
+                                        const ImRect& cullingRect,
+                                        const ImVec2& worldShift,
+                                        float scale,
+                                        ImU32 outlineColor,
+                                        float borderWidth) {
+    if (!isSupported_ || bounds.empty()) return;
+
+    // Convert ImRect bounds to GPUNodeData (reuse node rendering infrastructure)
+    std::vector<GPUNodeData> nodes;
+    nodes.reserve(bounds.size());
+
+    for (const auto& rect : bounds) {
+        GPUNodeData node;
+        node.pos = rect.Min;
+        node.size = rect.GetSize();
+        node.color = ImGui::ColorConvertFloat4ToU32(ImVec4(0.2f, 0.3f, 0.8f, 0.1f));  // Filled rect (low alpha)
+        node.titleBarColor = outlineColor;  // Border color
+        node.titleBarHeight = 0.0f;  // No title bar
+        node.borderWidth = borderWidth;
+        node.rounding = 0.0f;  // No rounding for subgraph bounds
+        node.padding = 0.0f;
+        nodes.push_back(node);
+    }
+
+    // Render using node shader (which already handles borders and rounding)
+    RenderNodeRects(nodes, cullingRect, worldShift, scale);
+}
+
 std::string GPURenderer::LoadShaderFile(const char* filepath) {
     // Print current working directory for debugging
     char cwd[1024];

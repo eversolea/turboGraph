@@ -24,14 +24,38 @@ static float CalculateNodeWidth(const GraphData::Node& node, float minWidth = 15
 
     float fontSize = ImGui::GetFontSize();
 
-    // Measure text width
-    ImVec2 textSize = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, node.name.c_str());
-
-    // Add padding: left margin + text + right margin + icon space
-    float padding = 24.0f;  // Left/right padding (12px each side)
+    // Measure TITLE text width
+    ImVec2 titleSize = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, node.name.c_str());
+    float titlePadding = 24.0f;  // Left/right padding (12px each side)
     float iconSpace = node.isExpandable ? 28.0f : 0.0f;  // Space for +/- icon
+    float titleWidth = titleSize.x + titlePadding + iconSpace;
 
-    float calculatedWidth = textSize.x + padding + iconSpace;
+    // Measure INPUT/OUTPUT label widths (this is what was missing!)
+    float maxInputWidth = 0.0f;
+    float maxOutputWidth = 0.0f;
+
+    for (const auto& input : node.inputs) {
+        ImVec2 labelSize = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, input.name.c_str());
+        // Add connector dot space + padding (from NodesInput constructor logic)
+        float connectorDotSpace = (0.4f + 0.7f + 0.4f) * fontSize;  // padding + dot + padding
+        float inputWidth = labelSize.x + connectorDotSpace + (0.4f * fontSize);  // extra padding
+        maxInputWidth = std::max(maxInputWidth, inputWidth);
+    }
+
+    for (const auto& output : node.outputs) {
+        ImVec2 labelSize = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, output.name.c_str());
+        // Add connector dot space + padding (from NodesOutput constructor logic)
+        float connectorDotSpace = (0.4f + 0.7f + 0.4f) * fontSize;  // padding + dot + padding
+        float outputWidth = labelSize.x + connectorDotSpace + (0.4f * fontSize);  // extra padding
+        maxOutputWidth = std::max(maxOutputWidth, outputWidth);
+    }
+
+    // Node width = inputs + separator + outputs (from BuildNodeGeometry logic)
+    float separator = 1.7f * fontSize;  // ImGuiNodesHSeparation
+    float ioWidth = maxInputWidth + separator + maxOutputWidth;
+
+    // Final width is the maximum of title width and I/O width
+    float calculatedWidth = std::max(titleWidth, ioWidth);
 
     // Ensure minimum width
     return std::max(minWidth, calculatedWidth);

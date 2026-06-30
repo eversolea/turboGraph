@@ -128,6 +128,15 @@ public:
                        const ImVec2& worldShift,
                        float scale);
 
+    // Render subgraph boundary rectangles (outline only) to currently bound FBO
+    // Reuses node infrastructure - takes ImRect bounds and styling parameters
+    void RenderSubgraphBounds(const std::vector<ImRect>& bounds,
+                              const ImRect& cullingRect,
+                              const ImVec2& worldShift,
+                              float scale,
+                              ImU32 outlineColor,
+                              float borderWidth = 3.0f);
+
     // Check if GPU rendering is supported
     bool IsSupported() const { return isSupported_; }
 
