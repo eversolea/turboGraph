@@ -865,7 +865,7 @@ namespace ImGui
 
 		// Render subgraph boundaries (blue rectangles around expanded parent nodes)
 		std::vector<ImRect> subgraphBounds;
-		for (int parentId : expandedParentIds) {
+		for (int parentId : expandedParentIds) { 
 			const GraphData::Node* parent = dataModel->GetNode(parentId);
 			if (!parent) continue;
 
