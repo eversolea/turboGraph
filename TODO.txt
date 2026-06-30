@@ -1,0 +1,6 @@
+High priority:
+Separate shader buffer setup code into separate functions (Draw Node, DrawCircle, DrawEdge) like DrawText is
+GPU and CPU rendering use totally different code paths to do the same thing with just rendering being different. Is there a way to abstract this?
+
+Refactor Shader loading so there is less duplicate and boilerplate code for each shader
+If list of GL function pointers get too crazy, use GLUT
