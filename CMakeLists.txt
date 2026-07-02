@@ -17,7 +17,6 @@ set(IMGUI_SOURCES
 # Add your main source files
 set(SOURCES
     main.cpp
-    main_nodegraph.cpp
     TileCache.cpp
     TileCache.h
     nodes.cpp

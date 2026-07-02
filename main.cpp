@@ -233,6 +233,17 @@ int CheckTileSafety(int width, int height, const char* context = "layout", stati
     return estimatedMaxTiles;
 }
 
+// Helper: Recalculate minZoom to fit world bounds in viewport (call on re-layout or window resize)
+// Also clamps currentCameraZoom to ensure it doesn't go below minZoom
+void RecalculateMinZoom(float& minZoom, float& currentCameraZoom, ImVec2 viewportSize, int worldWidth, int worldHeight) {
+    // Add 10% buffer so padding is visible as breathing room
+    float minZoomX = (viewportSize.x * 0.9f) / (float)worldWidth;
+    float minZoomY = (viewportSize.y * 0.9f) / (float)worldHeight;
+    minZoom = ImMin(minZoomX, minZoomY);
+
+    // Clamp current zoom to new minimum (zoom in if needed to fit window)
+    currentCameraZoom = ImMax(currentCameraZoom, minZoom);
+}
 
 int main(int, char**)
 {
@@ -364,13 +375,6 @@ int main(int, char**)
             }   
         }
 
-        // Process any pending events
-        while (SDL_PollEvent(&event)) {
-            ImGui_ImplSDL2_ProcessEvent(&event);
-            if (event.type == SDL_QUIT) done = true;
-            needsRender = true;
-        }
-
         // Camera state
         static ImVec2 cameraOffset = ImVec2(0.0f, 0.0f); //World position at top left of viewport
         static float cameraZoom = 0.5f;  // Start zoomed out (will auto-fit on first scroll)
@@ -378,6 +382,19 @@ int main(int, char**)
 
         // Track Node Editor window size from previous frame for tile visibility
         static ImVec2 nodeEditorSize = ImVec2((float)window_width, (float)window_height);
+
+        // Process any pending events
+        while (SDL_PollEvent(&event)) {
+            ImGui_ImplSDL2_ProcessEvent(&event);
+            if (event.type == SDL_QUIT) done = true;
+            if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_RESIZED) {
+                // Recalculate minZoom when SDL window is resized
+                int newWidth, newHeight;
+                SDL_GetWindowSize(window, &newWidth, &newHeight);
+                RecalculateMinZoom(minZoom, cameraZoom, ImVec2((float)newWidth, (float)newHeight), width, height);
+            }
+            needsRender = true;
+        }
 
         // Node setup (first frame only) 
         if (!nodeSetup) {
@@ -436,8 +453,7 @@ int main(int, char**)
             width = (int)worldBounds.GetWidth();
             height = (int)worldBounds.GetHeight();
 
-            // SAFETY CHECK: Warn if layout will exceed memory (non-blocking)
-            // Actual enforcement happens at runtime in GetTile()
+            // Saftey check: Warn if layout will exceed memory (non-blocking) - Actual enforcement happens at runtime in GetTile()
             int estimatedMaxTiles = CheckTileSafety(width, height, "initial setup", SAFETY_MARGIN_GB);
 
             // Calculate memory budget for our process
@@ -469,11 +485,8 @@ int main(int, char**)
 
             // Set initial camera zoom to fit all nodes
             //   Using window size since GetContentRegionAvail() isn't reliable during setup
-            //   Add 10% buffer so the padding is visible as breathing room, not just at edge of viewport
-            float minZoomX = ((float)window_width * 0.9f) / (float)width;
-            float minZoomY = ((float)window_height * 0.9f) / (float)height;
-            minZoom = ImMin(minZoomX, minZoomY);
-            cameraZoom = minZoom;
+            RecalculateMinZoom(minZoom, cameraZoom, ImVec2((float)window_width, (float)window_height), width, height);
+            cameraZoom = minZoom;  // Force initial zoom to show entire graph
 #ifndef NDEBUG
             printf("Window size: %dx%d, World size: %dx%d\n", window_width, window_height, width, height);
             printf("World size from LayoutEngine: %dx%d\n", width, height);
@@ -545,8 +558,7 @@ int main(int, char**)
                     break;
                 }
 
-                // Allocate GL resources if not already allocated
-                // GetVisibleTiles() only creates metadata, doesn't allocate
+                // Allocate GL resources if not already allocated (GetVisibleTiles only creates metadata, doesn't allocate)
                 if (!tile->isAllocated) {
                     tileCache.AllocateTile(tile);
                     if (!tile->isAllocated) {
@@ -586,10 +598,9 @@ int main(int, char**)
                 graphView.RenderToTile(tile);
 
                 ImGui::End();
-                ImGui::Render();  // Always call Render() to finalize ImGui frame state
+                ImGui::Render();  // Must call Render() to finalize ImGui frame state
 
-                // Only upload/draw ImGui data for CPU path
-                // GPU path renders directly, doesn't need ImGui's draw data
+                // Only upload/draw ImGui data for CPU path. GPU path renders directly, doesn't need ImGui's draw data
                 if (!graphView.IsUsingGPURendering()) {
                     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
                 }
@@ -768,11 +779,9 @@ int main(int, char**)
                     width = (int)worldBounds.GetWidth();
                     height = (int)worldBounds.GetHeight();
 
-                    // Add 10% buffer so padding is visible
+                    // Recalculate minZoom after re-layout
                     // Using nodeEditorSize (previous frame) instead of GetContentRegionAvail() b/c isn't valid yet during click handler
-                    float minZoomX = (nodeEditorSize.x * 0.9f) / (float)width;
-                    float minZoomY = (nodeEditorSize.y * 0.9f) / (float)height;
-                    minZoom = ImMin(minZoomX, minZoomY);
+                    RecalculateMinZoom(minZoom, cameraZoom, nodeEditorSize, width, height);
 
                     //Find which regions changed (nodes + edges), then mark changed tiles dirty
                     std::vector<ImRect> changedRegions = layoutEngine->GetChangedRegions(oldPositions, dataModel->GetConnections());
@@ -823,11 +832,9 @@ int main(int, char**)
                             width = (int)worldBounds.GetWidth();
                             height = (int)worldBounds.GetHeight();
 
-                            // Add 10% buffer so padding is visible
+                            // Recalculate minZoom after re-layout
                             // Using nodeEditorSize (previous frame) instead of GetContentRegionAvail() b/c isn't valid yet during click handler
-                            float minZoomX = (nodeEditorSize.x * 0.9f) / (float)width;
-                            float minZoomY = (nodeEditorSize.y * 0.9f) / (float)height;
-                            minZoom = ImMin(minZoomX, minZoomY);
+                            RecalculateMinZoom(minZoom, cameraZoom, nodeEditorSize, width, height);
 
                             //Find which regions changed (nodes + edges), mark them dirty
                             std::vector<ImRect> changedRegions = layoutEngine->GetChangedRegions(oldPositions, dataModel->GetConnections());

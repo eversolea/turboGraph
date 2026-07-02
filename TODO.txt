@@ -4,3 +4,6 @@ GPU and CPU rendering use totally different code paths to do the same thing with
 
 Refactor Shader loading so there is less duplicate and boilerplate code for each shader
 If list of GL function pointers get too crazy, use GLUT
+
+Low priority:
+Do we want this to work on Linux? If pull out the memory safety code since Linux works much better when RAM gets closer to limit.

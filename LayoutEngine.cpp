@@ -535,10 +535,9 @@ ImRect LayoutEngine::GetWorldBounds() const {
     max.x += layoutPadding;
     max.y += layoutPadding;
 
-    printf("LayoutEngine::GetWorldBounds: After padding - max=(%.0f, %.0f)\n", max.x, max.y);
+    printf("LayoutEngine::GetWorldBounds: After padding - min=(%.0f, %.0f), max=(%.0f, %.0f)\n",
+           min.x, min.y, max.x, max.y);
 
-    // Min already includes padding (nodes start at layoutPadding, layoutPadding)
-    // But ensure we include origin for proper bounds
     min.x = 0.0f;
     min.y = 0.0f;
 

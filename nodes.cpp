@@ -865,23 +865,28 @@ namespace ImGui
 
 		// Render subgraph boundaries (blue rectangles around expanded parent nodes)
 		std::vector<ImRect> subgraphBounds;
-		for (int parentId : expandedParentIds) { 
+		for (int parentId : expandedParentIds) {
 			const GraphData::Node* parent = dataModel->GetNode(parentId);
 			if (!parent) continue;
 
-			// Calculate bounding box of all children
+			// Calculate bounding box of all children using ACTUAL RENDERED BOUNDS
 			ImVec2 min(FLT_MAX, FLT_MAX);
 			ImVec2 max(-FLT_MAX, -FLT_MAX);
 
 			for (int childId : parent->childNodeIds) {
-				ImRect childBounds = layoutEngine->GetNodeBounds(childId);
-				if (childBounds.GetWidth() > 0) {  // Valid bounds
-					min.x = ImMin(min.x, childBounds.Min.x);
-					min.y = ImMin(min.y, childBounds.Min.y);
-					max.x = ImMax(max.x, childBounds.Max.x);
-					max.y = ImMax(max.y, childBounds.Max.y);
+				// Use actual rendered bounds from nodeViewCache, not LayoutEngine
+				// (LayoutEngine uses fixed height, but rendered nodes vary by input/output count)
+				NodeView* childNode = nodeViewCache_[childId];
+				if (childNode && childNode->area_node_.GetWidth() > 0) {
+					min.x = ImMin(min.x, childNode->area_node_.Min.x);
+					min.y = ImMin(min.y, childNode->area_node_.Min.y);
+					max.x = ImMax(max.x, childNode->area_node_.Max.x);
+					max.y = ImMax(max.y, childNode->area_node_.Max.y);
 				}
 			}
+
+			printf("Subgraph boundary for parent %d BEFORE padding: min=(%.1f, %.1f) max=(%.1f, %.1f)\n",
+				parentId, min.x, min.y, max.x, max.y);
 
 			// Add padding around subgraph
 			float padding = 20.0f;
@@ -889,6 +894,9 @@ namespace ImGui
 			min.y -= padding;
 			max.x += padding;
 			max.y += padding;
+
+			printf("Subgraph boundary for parent %d AFTER padding: min=(%.1f, %.1f) max=(%.1f, %.1f)\n",
+				parentId, min.x, min.y, max.x, max.y);
 
 			subgraphBounds.push_back(ImRect(min, max));
 		}
