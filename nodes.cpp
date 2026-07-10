@@ -3,6 +3,7 @@
 #include "TileCache.h"
 #include "GPURenderer.h"
 #include <algorithm>
+#include <unordered_map>
 
 namespace ImGui
 {
@@ -589,49 +590,111 @@ namespace ImGui
 		// GPU does: control point calc, precise culling, tessellation, rendering
 
 		std::vector<GPUConnectionData> gpuConnections;
-		gpuConnections.reserve(nodes_connections_.size());
+		gpuConnections.reserve(nodes_connections_.size() * 10);  // Reserve more for dummy node segments
 
 		bool use_culling = (culling_rect_.GetWidth() > 0.0f && culling_rect_.GetHeight() > 0.0f);
 
-		for (const auto& conn : nodes_connections_) {
-			ImVec2 p1 = conn.input->pos_;
-			ImVec2 p4 = conn.output->pos_;
+		// Build lookup maps for port positions
+		// Key: (nodeId, portIndex) -> connector position
+		std::map<std::pair<int, int>, ImVec2> outputPortPositions;  // Output ports
+		std::map<std::pair<int, int>, ImVec2> inputPortPositions;   // Input ports
 
-			// CPU-side quick bbox culling (avoid uploading edges outside tile)
-			if (use_culling) {
-				// Quick bbox check (slightly loose, GPU does precise check)
-				float minX = (p1.x < p4.x) ? p1.x : p4.x;
-				float maxX = (p1.x > p4.x) ? p1.x : p4.x;
-				float minY = (p1.y < p4.y) ? p1.y : p4.y;
-				float maxY = (p1.y > p4.y) ? p1.y : p4.y;
-
-				// Expand by control point offset (±50 units)
-				minX -= 50.0f;
-				maxX += 50.0f;
-
-				// Check overlap with tile
-				if (maxX < culling_rect_.Min.x || minX > culling_rect_.Max.x ||
-				    maxY < culling_rect_.Min.y || minY > culling_rect_.Max.y) {
-					continue;  // Skip this edge
+		for (const auto& pair : nodeViewCache_) {
+			int nodeId = pair.first;
+			NodeView* nodeView = pair.second;
+			if (nodeView != nullptr) {
+				// Store output port positions
+				for (int i = 0; i < nodeView->outputs_.size(); i++) {
+					if (nodeView->outputs_[i] != nullptr) {
+						outputPortPositions[{nodeId, i}] = nodeView->outputs_[i]->pos_;
+					}
+				}
+				// Store input port positions
+				for (int i = 0; i < nodeView->inputs_.size(); i++) {
+					if (nodeView->inputs_[i] != nullptr) {
+						inputPortPositions[{nodeId, i}] = nodeView->inputs_[i]->pos_;
+					}
 				}
 			}
+		}
 
-			// Pick color based on connection state
-			ImU32 color;
-			if (conn.state == ImGuiNodesConnectionStateFlag_Hovered)
-				color = ImGui::ColorConvertFloat4ToU32(ImVec4(1.0f, 0.7f, 0.0f, 1.0f));  // Orange
-			else
-				color = ImGui::ColorConvertFloat4ToU32(ImVec4(1.0f, 1.0f, 1.0f, 1.0f));  // White
+		// Iterate dataModel connections to get node IDs
+		for (const auto& conn : dataModel->GetConnections()) {
+			int srcNodeId = conn.sourceNodeId;
+			int dstNodeId = conn.targetNodeId;
+			int srcPort = conn.sourcePortIndex;
+			int dstPort = conn.targetPortIndex;
 
-			GPUConnectionData gpuConn;
-			gpuConn.p1 = p1;
-			gpuConn.p4 = p4;
-			gpuConn.color = color;
-			gpuConn.thickness = 2.0f / scale_;  // Screen-space thickness
-			gpuConn.padding[0] = 0.0f;
-			gpuConn.padding[1] = 0.0f;
+			// Handle expand/collapse substitution (same as cached connections)
+			if (layoutEngine->IsExpanded(srcNodeId)) {
+				const GraphData::Node* child = dataModel->FindChildProvidingOutputPort(srcNodeId, conn.sourcePortIndex);
+				if (child) {
+					srcNodeId = child->id;
+					srcPort = dataModel->FindChildPortIndex(child->parentOutputPortMap, conn.sourcePortIndex);
+				} else continue;  // Skip if no active child
+			}
+			if (layoutEngine->IsExpanded(dstNodeId)) {
+				const GraphData::Node* child = dataModel->FindChildAcceptingInputPort(dstNodeId, conn.targetPortIndex);
+				if (child) {
+					dstNodeId = child->id;
+					dstPort = dataModel->FindChildPortIndex(child->parentInputPortMap, conn.targetPortIndex);
+				} else continue;  // Skip if no active child
+			}
 
-			gpuConnections.push_back(gpuConn);
+			// Get edge route through dummy nodes (returns node centers)
+			std::vector<ImVec2> routePoints = layoutEngine->GetEdgeRoutePoints(srcNodeId, dstNodeId);
+
+			if (routePoints.size() < 2) continue;  // Need at least 2 points
+
+			// Replace first point with actual output port position
+			auto srcPortIt = outputPortPositions.find({srcNodeId, srcPort});
+			if (srcPortIt != outputPortPositions.end()) {
+				routePoints[0] = srcPortIt->second;
+			}
+
+			// Replace last point with actual input port position
+			auto dstPortIt = inputPortPositions.find({dstNodeId, dstPort});
+			if (dstPortIt != inputPortPositions.end()) {
+				routePoints.back() = dstPortIt->second;
+			}
+
+			// Default color (check cached connections for hover state)
+			ImU32 color = ImGui::ColorConvertFloat4ToU32(ImVec4(1.0f, 1.0f, 1.0f, 1.0f));  // White
+
+			// TODO: Look up hover state from nodes_connections_ if needed
+			// For now, all edges are white (hover detection would require matching by node IDs)
+
+			// Create GPU connection segments for each pair of route points
+			for (size_t i = 0; i < routePoints.size() - 1; i++) {
+				ImVec2 p1 = routePoints[i];
+				ImVec2 p4 = routePoints[i + 1];
+
+				// CPU-side quick bbox culling
+				if (use_culling) {
+					float minX = (p1.x < p4.x) ? p1.x : p4.x;
+					float maxX = (p1.x > p4.x) ? p1.x : p4.x;
+					float minY = (p1.y < p4.y) ? p1.y : p4.y;
+					float maxY = (p1.y > p4.y) ? p1.y : p4.y;
+
+					minX -= 50.0f;
+					maxX += 50.0f;
+
+					if (maxX < culling_rect_.Min.x || minX > culling_rect_.Max.x ||
+					    maxY < culling_rect_.Min.y || minY > culling_rect_.Max.y) {
+						continue;  // Skip this segment
+					}
+				}
+
+				GPUConnectionData gpuConn;
+				gpuConn.p1 = p1;
+				gpuConn.p4 = p4;
+				gpuConn.color = color;
+				gpuConn.thickness = 2.0f / scale_;
+				gpuConn.padding[0] = 0.0f;
+				gpuConn.padding[1] = 0.0f;
+
+				gpuConnections.push_back(gpuConn);
+			}
 		}
 
 		// Render edges (GPU builds everything!)

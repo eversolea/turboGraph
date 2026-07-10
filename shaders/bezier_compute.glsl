@@ -30,15 +30,19 @@ layout(std430, binding = 1) buffer VertexBuffer {
 
 uniform uint numEdges;
 
-// Cubic Bezier interpolation
+// Linear interpolation (straight lines for dummy node chains)
+// Note: p2 and p3 control points are ignored for straight line rendering
 vec2 cubicBezier(vec2 p1, vec2 p2, vec2 p3, vec2 p4, float t) {
-    float u = 1.0 - t;
-    float uu = u * u;
-    float uuu = uu * u;
-    float tt = t * t;
-    float ttt = tt * t;
+    // Straight line: lerp between start (p1) and end (p4)
+    return mix(p1, p4, t);
 
-    return uuu * p1 + 3.0 * uu * t * p2 + 3.0 * u * tt * p3 + ttt * p4;
+    // Original cubic Bezier math (commented out for straight lines):
+    // float u = 1.0 - t;
+    // float uu = u * u;
+    // float uuu = uu * u;
+    // float tt = t * t;
+    // float ttt = tt * t;
+    // return uuu * p1 + 3.0 * uu * t * p2 + 3.0 * u * tt * p3 + ttt * p4;
 }
 
 void main() {

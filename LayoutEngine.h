@@ -2,6 +2,7 @@
 
 #include "DataModel.h"
 #include <map>
+#include <unordered_map>
 #include <set>
 
 // Forward declare ImGui types (avoid full include in header)
@@ -20,6 +21,19 @@ public:
 
     // Expand/collapse state (view state, not data)
     std::set<int> expandedNodes_;  // Set of node IDs that are currently expanded
+
+    // Dummy nodes for long edges (internal to layout algorithm)
+    struct DummyNode {
+        int id;                // Unique ID for this dummy (negative to avoid collision with real nodes)
+        int originalSrcId;     // Real source node of the original edge
+        int originalDstId;     // Real target node of the original edge
+        int rank;              // Layer this dummy sits in
+        int prevDummyId;       // Previous dummy in chain (-1 if connects to real source)
+        int nextDummyId;       // Next dummy in chain (-1 if connects to real target)
+    };
+    std::vector<DummyNode> dummyNodes_;
+    std::unordered_map<int, DummyNode> dummyNodeById_;  // Fast O(1) lookup by dummy ID
+    int nextDummyId_ = -1;  // Counter for generating unique dummy IDs (negative)
 
     // Grid layout parameters (matching current CreateNodesGrid)
     float nodeWidth_ = 150.0f;
@@ -60,6 +74,10 @@ public:
     // Utility
     ImRect GetWorldBounds() const;
     void Clear();
+
+    // Dummy node helpers
+    std::vector<ImVec2> GetEdgeRoutePoints(int srcId, int dstId) const;
+    bool IsDummyNode(int nodeId) const { return nodeId < 0; }
 
     // Configuration (for grid layout)
     void SetGridParameters(float nodeW, float nodeH, float hSpacing, float vSpacing);

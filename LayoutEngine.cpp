@@ -115,6 +115,121 @@ void LayoutEngine::ComputeLayout(const GraphData::DataModel& model) {
            activeNodes.size(), duration.count());
 }
 
+// Helper function: Insert dummy nodes for edges spanning multiple layers
+// This breaks long edges into shorter segments (Sugiyama framework standard technique)
+static void InsertDummyNodesForLongEdges(
+    std::map<int, int>& nodeLayers,
+    std::map<int, std::vector<int>>& outgoing,
+    std::map<int, std::vector<int>>& incoming,
+    std::vector<LayoutEngine::DummyNode>& dummyNodes,
+    std::unordered_map<int, LayoutEngine::DummyNode>& dummyNodeById,
+    int& nextDummyId,
+    const std::map<int, const GraphData::Node*>& nodeById)
+{
+    printf("\n=== Inserting Dummy Nodes for Long Edges ===\n");
+
+    // Collect all edges that need dummy nodes
+    struct EdgeToSplit {
+        int srcId;
+        int dstId;
+        int srcLayer;
+        int dstLayer;
+    };
+    std::vector<EdgeToSplit> edgesToSplit;
+
+    // Find edges spanning more than 1 layer
+    for (const auto& [srcId, targets] : outgoing) {
+        // Skip dummy nodes (they're already part of chains)
+        if (srcId < 0) continue;
+
+        int srcLayer = nodeLayers[srcId];
+        for (int dstId : targets) {
+            // Skip dummy nodes
+            if (dstId < 0) continue;
+
+            int dstLayer = nodeLayers[dstId];
+            int span = dstLayer - srcLayer;
+
+            if (span > 1) {
+                printf("  Found long edge: Node %d (layer %d) -> Node %d (layer %d), span=%d\n",
+                       srcId, srcLayer, dstId, dstLayer, span);
+                edgesToSplit.push_back({srcId, dstId, srcLayer, dstLayer});
+            }
+        }
+    }
+
+    printf("Total long edges to split: %zu\n", edgesToSplit.size());
+
+    // Split each long edge by inserting dummy nodes
+    for (const EdgeToSplit& edge : edgesToSplit) {
+        int span = edge.dstLayer - edge.srcLayer;
+        int numDummies = span - 1;  // Number of intermediate layers
+
+        printf("\n  Splitting edge %d->%d (span=%d, %d dummies needed)\n",
+               edge.srcId, edge.dstId, span, numDummies);
+
+        // Create dummy node chain
+        std::vector<int> dummyChain;
+        for (int i = 0; i < numDummies; i++) {
+            LayoutEngine::DummyNode dummy;
+            dummy.id = nextDummyId--;
+            dummy.originalSrcId = edge.srcId;
+            dummy.originalDstId = edge.dstId;
+            dummy.rank = edge.srcLayer + 1 + i;  // Intermediate layer
+            dummy.prevDummyId = (i == 0) ? -1 : dummyChain[i - 1];  // -1 if first dummy
+            dummy.nextDummyId = -1;  // Will be set for all but last dummy
+
+            dummyChain.push_back(dummy.id);
+            dummyNodes.push_back(dummy);
+            dummyNodeById[dummy.id] = dummy;
+            nodeLayers[dummy.id] = dummy.rank;
+
+            printf("    Created dummy %d at layer %d\n", dummy.id, dummy.rank);
+        }
+
+        // Link the chain (update nextDummyId for all but last)
+        for (size_t i = 0; i < dummyChain.size() - 1; i++) {
+            dummyNodeById[dummyChain[i]].nextDummyId = dummyChain[i + 1];
+            // Update in vector as well
+            for (auto& d : dummyNodes) {
+                if (d.id == dummyChain[i]) {
+                    d.nextDummyId = dummyChain[i + 1];
+                    break;
+                }
+            }
+        }
+
+        // Remove original direct edge from adjacency lists
+        auto& srcOutgoing = outgoing[edge.srcId];
+        srcOutgoing.erase(std::remove(srcOutgoing.begin(), srcOutgoing.end(), edge.dstId), srcOutgoing.end());
+
+        auto& dstIncoming = incoming[edge.dstId];
+        dstIncoming.erase(std::remove(dstIncoming.begin(), dstIncoming.end(), edge.srcId), dstIncoming.end());
+
+        // Add new edges through dummy chain
+        // src -> dummy[0]
+        outgoing[edge.srcId].push_back(dummyChain[0]);
+        incoming[dummyChain[0]].push_back(edge.srcId);
+
+        // dummy[i] -> dummy[i+1]
+        for (size_t i = 0; i < dummyChain.size() - 1; i++) {
+            outgoing[dummyChain[i]].push_back(dummyChain[i + 1]);
+            incoming[dummyChain[i + 1]].push_back(dummyChain[i]);
+        }
+
+        // dummy[last] -> dst
+        outgoing[dummyChain.back()].push_back(edge.dstId);
+        incoming[edge.dstId].push_back(dummyChain.back());
+
+        printf("    Edge chain: %d", edge.srcId);
+        for (int dummyId : dummyChain) {
+            printf(" -> %d", dummyId);
+        }
+        printf(" -> %d\n", edge.dstId);
+    }
+
+    printf("\nTotal dummy nodes created: %zu\n", dummyNodes.size());
+}
 
 void LayoutEngine::ComputeLayoutLayered(const GraphData::DataModel& model) {
     auto start = std::chrono::high_resolution_clock::now();
@@ -300,21 +415,48 @@ void LayoutEngine::ComputeLayoutLayered(const GraphData::DataModel& model) {
                nodeLayers[node->id], node->id, node->name.c_str(), node->parentId);
     }
 
+    // Insert dummy nodes for long edges
+    dummyNodes_.clear();
+    dummyNodeById_.clear();
+    nextDummyId_ = -1;
+    InsertDummyNodesForLongEdges(nodeLayers, outgoing, incoming, dummyNodes_,
+                                  dummyNodeById_, nextDummyId_, nodeById);
+
+    // Update maxLayer after dummy insertion (dummies may extend layer count)
+    for (const auto& dummy : dummyNodes_) {
+        maxLayer = std::max(maxLayer, dummy.rank);
+    }
+
     // Phase 2: Organize nodes by layer
     printf("\nPhase 2: Organizing nodes by layer\n");
     std::vector<std::vector<int>> layers(maxLayer + 2);  // Extra layer for cycles
+
+    // Add real nodes
     for (const GraphData::Node* node : activeNodes) {
         int layer = nodeLayers[node->id];
         layers[layer].push_back(node->id);
     }
 
+    // Add dummy nodes (order doesn't matter here - Phase 3 crossing reduction will reorder)
+    for (const auto& dummy : dummyNodes_) {
+        layers[dummy.rank].push_back(dummy.id);
+    }
+
     // Print layer organization
     for (size_t layerIdx = 0; layerIdx < layers.size(); layerIdx++) {
         if (layers[layerIdx].empty()) continue;
-        printf("  Layer %zu (%zu nodes):\n", layerIdx, layers[layerIdx].size());
+        printf("  Layer %zu (%zu nodes, including dummies):\n", layerIdx, layers[layerIdx].size());
         for (int nodeId : layers[layerIdx]) {
-            const GraphData::Node* node = nodeById[nodeId];
-            printf("    - Node %d: %s (parent=%d)\n", nodeId, node->name.c_str(), node->parentId);
+            if (nodeId < 0) {
+                // Dummy node
+                const auto& dummy = dummyNodeById_[nodeId];
+                printf("    - Dummy %d: (edge %d->%d, layer=%d)\n",
+                       dummy.id, dummy.originalSrcId, dummy.originalDstId, dummy.rank);
+            } else {
+                // Real node
+                const GraphData::Node* node = nodeById[nodeId];
+                printf("    - Node %d: %s (parent=%d)\n", nodeId, node->name.c_str(), node->parentId);
+            }
         }
     }
 
@@ -373,14 +515,24 @@ void LayoutEngine::ComputeLayoutLayered(const GraphData::DataModel& model) {
 
     // First pass: Calculate node sizes and max width per layer
     std::vector<float> maxLayerWidths(layers.size(), 0.0f);
+    float dummyNodeWidth = 0.0f;  // Dummy nodes are invisible (zero width)
+    float dummyNodeHeight = nodeHeight_;  // Same height as real nodes for consistent spacing
+
     for (size_t layerIdx = 0; layerIdx < layers.size(); layerIdx++) {
         const auto& layer = layers[layerIdx];
         for (int nodeId : layer) {
-            const GraphData::Node* node = nodeById[nodeId];
-            float nodeWidth = CalculateNodeWidth(*node);
-            nodeSizes_[nodeId] = ImVec2(nodeWidth, nodeHeight_);
-            maxLayerWidths[layerIdx] = std::max(maxLayerWidths[layerIdx], nodeWidth);
-            printf("  Node %d (%s): width=%.1f\n", nodeId, node->name.c_str(), nodeWidth);
+            if (nodeId < 0) {
+                // Dummy node - invisible, zero width
+                nodeSizes_[nodeId] = ImVec2(dummyNodeWidth, dummyNodeHeight);
+                printf("  Dummy %d: width=%.1f (invisible)\n", nodeId, dummyNodeWidth);
+            } else {
+                // Real node
+                const GraphData::Node* node = nodeById[nodeId];
+                float nodeWidth = CalculateNodeWidth(*node);
+                nodeSizes_[nodeId] = ImVec2(nodeWidth, nodeHeight_);
+                maxLayerWidths[layerIdx] = std::max(maxLayerWidths[layerIdx], nodeWidth);
+                printf("  Node %d (%s): width=%.1f\n", nodeId, node->name.c_str(), nodeWidth);
+            }
         }
     }
 
@@ -542,6 +694,52 @@ ImRect LayoutEngine::GetWorldBounds() const {
     min.y = 0.0f;
 
     return ImRect(min, max);
+}
+
+std::vector<ImVec2> LayoutEngine::GetEdgeRoutePoints(int srcId, int dstId) const {
+    std::vector<ImVec2> points;
+
+    // Check if this edge has dummy nodes (walk the dummy chain)
+    // Look for a dummy with originalSrcId==srcId and originalDstId==dstId
+    const DummyNode* firstDummy = nullptr;
+    for (const auto& dummy : dummyNodes_) {
+        if (dummy.originalSrcId == srcId && dummy.originalDstId == dstId && dummy.prevDummyId == -1) {
+            firstDummy = &dummy;
+            break;
+        }
+    }
+
+    if (firstDummy == nullptr) {
+        // No dummy chain - direct edge, return just src and dst positions
+        if (HasNodePosition(srcId) && HasNodePosition(dstId)) {
+            points.push_back(GetNodePosition(srcId));
+            points.push_back(GetNodePosition(dstId));
+        }
+        return points;
+    }
+
+    // Dummy chain exists - walk through it
+    points.push_back(GetNodePosition(srcId));  // Start at source
+
+    // Walk the chain using nextDummyId links
+    int currentDummyId = firstDummy->id;
+    while (currentDummyId != -1) {
+        if (HasNodePosition(currentDummyId)) {
+            points.push_back(GetNodePosition(currentDummyId));
+        }
+
+        // Get next dummy in chain
+        auto it = dummyNodeById_.find(currentDummyId);
+        if (it != dummyNodeById_.end()) {
+            currentDummyId = it->second.nextDummyId;
+        } else {
+            break;  // Chain broken
+        }
+    }
+
+    points.push_back(GetNodePosition(dstId));  // End at destination
+
+    return points;
 }
 
 void LayoutEngine::Clear() {
