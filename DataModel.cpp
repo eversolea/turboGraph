@@ -842,7 +842,33 @@ void DataModel::CreateLargeTestHierarchy() {
     connect(fpn_p4, 0, det_head, 1);
     connect(fpn_p5, 0, det_head, 2);
 
+    // ----------------------------------------------------------------------------
+    // FINAL OUTPUT NODES - All task outputs feed into loss computations
+    // ----------------------------------------------------------------------------
+    int cls_loss = addNode("Classification Loss", false, -1, {"predictions", "labels"}, {"cls_loss"});
+    int seg_loss = addNode("Segmentation Loss", false, -1, {"seg_map", "targets"}, {"seg_loss"});
+    int det_loss = addNode("Detection Loss", false, -1, {"bbox", "class", "gt_boxes"}, {"det_loss"});
+    int aux1_loss = addNode("Aux1 Loss", false, -1, {"logits", "labels"}, {"aux1_loss"});
+    int aux2_loss = addNode("Aux2 Loss", false, -1, {"logits", "labels"}, {"aux2_loss"});
+
+    // Final loss aggregation
+    int total_loss = addNode("Total Loss", false, -1, {"cls", "seg", "det", "aux1", "aux2"}, {"loss"});
+
+    connect(cls_softmax, 0, cls_loss, 0);
+    connect(seg_head, 0, seg_loss, 0);
+    connect(det_head, 0, det_loss, 0);
+    connect(det_head, 1, det_loss, 1);
+    connect(aux1, 0, aux1_loss, 0);
+    connect(aux2, 0, aux2_loss, 0);
+
+    connect(cls_loss, 0, total_loss, 0);
+    connect(seg_loss, 0, total_loss, 1);
+    connect(det_loss, 0, total_loss, 2);
+    connect(aux1_loss, 0, total_loss, 3);
+    connect(aux2_loss, 0, total_loss, 4);
+
     printf("  Task Heads: Classification (5 nodes) + Segmentation (7 nodes) + Detection (7 nodes) = 19 nodes\n");
+    printf("  Loss Nodes: 6 nodes (5 task losses + 1 total loss)\n");
 
     // ----------------------------------------------------------------------------
     // SUMMARY
@@ -865,6 +891,148 @@ void DataModel::CreateLargeTestHierarchy() {
     printf("    ✓ Long-range skip connections (CNN residuals + FPN laterals)\n");
     printf("    ✓ Multiple outputs (Classification + Segmentation + Detection + 2 Aux)\n");
     printf("    ✓ 2-level hierarchy (Transformer blocks contain Attention + FFN subgraphs)\n");
+    printf("========================================\n\n");
+}
+
+void DataModel::CreateLargeWideTestHierarchy() {
+    Clear();
+
+    printf("\n=== Creating Wide Test Graph (~1000 nodes) ===\n");
+
+    // Helper lambda: Create a simple node
+    auto addNode = [&](const std::string& name, bool expandable, int parentId,
+                       const std::vector<std::string>& inputNames,
+                       const std::vector<std::string>& outputNames,
+                       const std::vector<int>& inputPortMap = {},
+                       const std::vector<int>& outputPortMap = {}) -> int {
+        Node node;
+        node.id = nextNodeId_++;
+        node.name = name;
+        node.isExpandable = expandable;
+        node.parentId = parentId;
+        for (const auto& inName : inputNames) {
+            node.inputs.push_back(Port(inName, PortType::FLOAT));
+        }
+        for (const auto& outName : outputNames) {
+            node.outputs.push_back(Port(outName, PortType::FLOAT));
+        }
+        node.parentInputPortMap = inputPortMap;
+        node.parentOutputPortMap = outputPortMap;
+        nodes_.push_back(node);
+        nodeIdToIndex_[node.id] = nodes_.size() - 1;
+        return node.id;
+    };
+
+    auto connect = [&](int srcId, int srcPort, int dstId, int dstPort) {
+        connections_.push_back(Connection(srcId, srcPort, dstId, dstPort));
+    };
+
+    // Strategy: Create a wide, shallow network with many parallel branches
+    // This creates many nodes per layer for better SPH testing
+
+    // Layer 0: Input
+    int input = addNode("Input [224x224x3]", false, -1, {}, {"image"});
+
+    // Layer 1: Initial processing (10 parallel stems)
+    std::vector<int> stems;
+    for (int i = 0; i < 10; i++) {
+        int stem = addNode("Stem_" + std::to_string(i), false, -1, {"x"}, {"features"});
+        connect(input, 0, stem, 0);
+        stems.push_back(stem);
+    }
+
+    // Create 8 processing stages, each with 10-15 parallel paths
+    std::vector<int> currentLayer = stems;
+    std::vector<std::vector<int>> allStages;  // Store all stage outputs for skip connections
+    allStages.push_back(stems);
+    int totalNodes = 1 + stems.size();  // Input + stems
+
+    for (int stage = 0; stage < 8; stage++) {
+        std::vector<int> nextLayer;
+        int branchesThisStage = 10 + (stage % 6);  // 10-15 branches
+
+        for (int branch = 0; branch < branchesThisStage; branch++) {
+            // Create an expandable processing block with 8 children
+            std::string blockName = "Stage" + std::to_string(stage) + "_Branch" + std::to_string(branch);
+            int blockId = addNode(blockName, true, -1, {"x"}, {"out"});
+
+            // Create 8 internal nodes (simple pipeline, no sub-subgraphs)
+            int conv1 = addNode("Conv1", false, blockId, {"x"}, {"f1"}, {0}, {-1});
+            int bn1 = addNode("BN1", false, blockId, {"f1"}, {"f2"}, {-1}, {-1});
+            int relu1 = addNode("ReLU1", false, blockId, {"f2"}, {"f3"}, {-1}, {-1});
+            int conv2 = addNode("Conv2", false, blockId, {"f3"}, {"f4"}, {-1}, {-1});
+            int bn2 = addNode("BN2", false, blockId, {"f4"}, {"f5"}, {-1}, {-1});
+            int relu2 = addNode("ReLU2", false, blockId, {"f5"}, {"f6"}, {-1}, {-1});
+            int conv3 = addNode("Conv3", false, blockId, {"f6"}, {"f7"}, {-1}, {-1});
+            int bn3 = addNode("BN3", false, blockId, {"f7"}, {"out"}, {-1}, {0});
+
+            Node* block = GetNodeMutable(blockId);
+            block->childNodeIds = {conv1, bn1, relu1, conv2, bn2, relu2, conv3, bn3};
+
+            // Connect internal pipeline
+            connect(conv1, 0, bn1, 0);
+            connect(bn1, 0, relu1, 0);
+            connect(relu1, 0, conv2, 0);
+            connect(conv2, 0, bn2, 0);
+            connect(bn2, 0, relu2, 0);
+            connect(relu2, 0, conv3, 0);
+            connect(conv3, 0, bn3, 0);
+
+            // Connect to previous layer (fan-in from 1-2 nodes)
+            int numConnections = 1 + (branch % 2);  // 1 or 2 connections
+            for (int c = 0; c < numConnections && !currentLayer.empty(); c++) {
+                int srcIdx = (branch + c) % currentLayer.size();
+                connect(currentLayer[srcIdx], 0, blockId, 0);
+            }
+
+            // Add skip connections (DenseNet-style) - connect to earlier stages
+            if (stage >= 2 && branch % 3 == 0) {
+                // Every 3rd branch gets a long-range skip connection from 2-4 stages back
+                int skipDistance = 2 + (branch % 3);  // Skip 2-4 stages
+                if (stage >= skipDistance) {
+                    int skipStage = stage - skipDistance;
+                    int skipIdx = branch % allStages[skipStage].size();
+                    connect(allStages[skipStage][skipIdx], 0, blockId, 0);
+                }
+            }
+
+            nextLayer.push_back(blockId);
+            totalNodes += 9;  // block + 8 children
+        }
+
+        allStages.push_back(nextLayer);
+        currentLayer = nextLayer;
+    }
+
+    // Final layer: Merge to output heads (5 parallel heads)
+    std::vector<int> heads;
+    for (int i = 0; i < 5; i++) {
+        int head = addNode("Head_" + std::to_string(i), false, -1, {"features"}, {"output"});
+
+        // Each head connects to multiple nodes from last layer
+        for (int j = 0; j < 3 && j < (int)currentLayer.size(); j++) {
+            int srcIdx = (i * 3 + j) % currentLayer.size();
+            connect(currentLayer[srcIdx], 0, head, 0);
+        }
+
+        heads.push_back(head);
+        totalNodes++;
+    }
+
+    printf("  Total Nodes: %d\n", totalNodes);
+    printf("  Total Connections: %zu\n", connections_.size());
+    printf("  Structure:\n");
+    printf("    - 10 parallel stems\n");
+    printf("    - 8 stages with 10-15 parallel branches each\n");
+    printf("    - Each branch: expandable block with 8 children\n");
+    printf("    - 5 output heads\n");
+    printf("  \n");
+    printf("  Features:\n");
+    printf("    ✓ Wide layout: 10-15 nodes per layer\n");
+    printf("    ✓ No nested subgraphs (only 1-level hierarchy)\n");
+    printf("    ✓ Skip connections spanning 2-4 stages (tests long edges)\n");
+    printf("    ✓ All nodes have outputs (realistic AI model structure)\n");
+    printf("    ✓ Good for SPH testing (nodes surrounded above/below)\n");
     printf("========================================\n\n");
 }
 

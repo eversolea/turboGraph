@@ -460,51 +460,206 @@ void LayoutEngine::ComputeLayoutLayered(const GraphData::DataModel& model) {
         }
     }
 
-    // Phase 3: Simple crossing reduction (median heuristic - 1 pass)
-    // For each layer, sort nodes by median position of their neighbors in previous layer
-    for (int layerIdx = 1; layerIdx <= maxLayer; layerIdx++) {
-        std::vector<std::pair<float, int>> nodeMedians;  // (median position, nodeId)
+    // Phase 3: Multi-pass barycenter crossing reduction
+    printf("\nPhase 3: Multi-pass Barycenter Crossing Reduction\n");
 
-        for (int nodeId : layers[layerIdx]) {
-            // Find positions of incoming nodes in previous layer
-            std::vector<int> incomingPositions;
-            for (int srcId : incoming[nodeId]) {
-                if (nodeLayers[srcId] == layerIdx - 1) {
-                    // Find position of srcId in previous layer
-                    auto it = std::find(layers[layerIdx - 1].begin(),
-                                       layers[layerIdx - 1].end(), srcId);
-                    if (it != layers[layerIdx - 1].end()) {
-                        incomingPositions.push_back(it - layers[layerIdx - 1].begin());
+    const int MAX_ITERATIONS = 24;  // Standard Sugiyama: 24 passes
+    int bestCrossingCount = INT_MAX;
+    std::vector<std::vector<int>> bestLayers = layers;
+
+    for (int iteration = 0; iteration < MAX_ITERATIONS; iteration++) {
+        bool isForwardPass = (iteration % 2 == 0);
+
+        if (isForwardPass) {
+            // Forward pass: sort by barycenter of incoming edges (top-down)
+            for (int layerIdx = 1; layerIdx <= maxLayer; layerIdx++) {
+                // (barycenter, originalEdgeKey, nodeId) - bundles dummy chains for readability
+                std::vector<std::tuple<float, std::pair<int, int>, int>> nodeBarycenters;
+
+                for (int nodeId : layers[layerIdx]) {
+                    // Calculate barycenter (average position of neighbors in previous layer)
+                    std::vector<int> neighborPositions;
+                    for (int srcId : incoming[nodeId]) {
+                        if (nodeLayers[srcId] == layerIdx - 1) {
+                            auto it = std::find(layers[layerIdx - 1].begin(),
+                                              layers[layerIdx - 1].end(), srcId);
+                            if (it != layers[layerIdx - 1].end()) {
+                                neighborPositions.push_back(it - layers[layerIdx - 1].begin());
+                            }
+                        }
+                    }
+
+                    float barycenter = 0.0f;
+                    if (!neighborPositions.empty()) {
+                        int sum = 0;
+                        for (int pos : neighborPositions) sum += pos;
+                        barycenter = static_cast<float>(sum) / neighborPositions.size();
+                    } else {
+                        // No incoming edges - keep current position
+                        auto it = std::find(layers[layerIdx].begin(), layers[layerIdx].end(), nodeId);
+                        barycenter = static_cast<float>(it - layers[layerIdx].begin());
+                    }
+
+                    // Secondary sort key: bundle dummy chains by original edge (improves readability)
+                    std::pair<int, int> edgeKey = {0, 0};  // Real nodes get (0,0)
+                    if (nodeId < 0) {  // Dummy node
+                        auto it = dummyNodeById_.find(nodeId);
+                        if (it != dummyNodeById_.end()) {
+                            edgeKey = {it->second.originalSrcId, it->second.originalDstId};
+                        }
+                    }
+
+                    nodeBarycenters.push_back({barycenter, edgeKey, nodeId});
+                }
+
+                // Sort by barycenter, then by edge key (keeps dummies from same edge together)
+                std::sort(nodeBarycenters.begin(), nodeBarycenters.end());
+
+                // Update layer
+                layers[layerIdx].clear();
+                for (const auto& [bc, edgeKey, nodeId] : nodeBarycenters) {
+                    layers[layerIdx].push_back(nodeId);
+                }
+            }
+        } else {
+            // Backward pass: sort by barycenter of outgoing edges (bottom-up)
+            for (int layerIdx = maxLayer - 1; layerIdx >= 0; layerIdx--) {
+                // (barycenter, originalEdgeKey, nodeId) - bundles dummy chains for readability
+                std::vector<std::tuple<float, std::pair<int, int>, int>> nodeBarycenters;
+
+                for (int nodeId : layers[layerIdx]) {
+                    // Calculate barycenter (average position of neighbors in next layer)
+                    std::vector<int> neighborPositions;
+                    for (int dstId : outgoing[nodeId]) {
+                        if (nodeLayers[dstId] == layerIdx + 1) {
+                            auto it = std::find(layers[layerIdx + 1].begin(),
+                                              layers[layerIdx + 1].end(), dstId);
+                            if (it != layers[layerIdx + 1].end()) {
+                                neighborPositions.push_back(it - layers[layerIdx + 1].begin());
+                            }
+                        }
+                    }
+
+                    float barycenter = 0.0f;
+                    if (!neighborPositions.empty()) {
+                        int sum = 0;
+                        for (int pos : neighborPositions) sum += pos;
+                        barycenter = static_cast<float>(sum) / neighborPositions.size();
+                    } else {
+                        // No outgoing edges - keep current position
+                        auto it = std::find(layers[layerIdx].begin(), layers[layerIdx].end(), nodeId);
+                        barycenter = static_cast<float>(it - layers[layerIdx].begin());
+                    }
+
+                    // Secondary sort key: bundle dummy chains by original edge (improves readability)
+                    std::pair<int, int> edgeKey = {0, 0};  // Real nodes get (0,0)
+                    if (nodeId < 0) {  // Dummy node
+                        auto it = dummyNodeById_.find(nodeId);
+                        if (it != dummyNodeById_.end()) {
+                            edgeKey = {it->second.originalSrcId, it->second.originalDstId};
+                        }
+                    }
+
+                    nodeBarycenters.push_back({barycenter, edgeKey, nodeId});
+                }
+
+                // Sort by barycenter, then by edge key (keeps dummies from same edge together)
+                std::sort(nodeBarycenters.begin(), nodeBarycenters.end());
+
+                // Update layer
+                layers[layerIdx].clear();
+                for (const auto& [bc, edgeKey, nodeId] : nodeBarycenters) {
+                    layers[layerIdx].push_back(nodeId);
+                }
+            }
+        }
+
+        // Count crossings every 4 iterations to check convergence
+        if (iteration % 4 == 3) {
+            int crossingCount = 0;
+            for (int layerIdx = 0; layerIdx < maxLayer; layerIdx++) {
+                // Count crossings between layer[layerIdx] and layer[layerIdx+1]
+                for (size_t i = 0; i < layers[layerIdx].size(); i++) {
+                    for (size_t j = i + 1; j < layers[layerIdx].size(); j++) {
+                        int node1 = layers[layerIdx][i];
+                        int node2 = layers[layerIdx][j];
+
+                        // Check all edges from node1 and node2 to next layer
+                        for (int dst1 : outgoing[node1]) {
+                            if (nodeLayers[dst1] != layerIdx + 1) continue;
+                            auto it1 = std::find(layers[layerIdx + 1].begin(),
+                                               layers[layerIdx + 1].end(), dst1);
+                            if (it1 == layers[layerIdx + 1].end()) continue;
+                            int pos1 = it1 - layers[layerIdx + 1].begin();
+
+                            for (int dst2 : outgoing[node2]) {
+                                if (nodeLayers[dst2] != layerIdx + 1) continue;
+                                auto it2 = std::find(layers[layerIdx + 1].begin(),
+                                                   layers[layerIdx + 1].end(), dst2);
+                                if (it2 == layers[layerIdx + 1].end()) continue;
+                                int pos2 = it2 - layers[layerIdx + 1].begin();
+
+                                // Crossing if node1 < node2 but dst1 > dst2
+                                if (pos1 > pos2) {
+                                    crossingCount++;
+                                }
+                            }
+                        }
                     }
                 }
             }
 
-            // Calculate median position
-            float median = 0.0f;
-            if (!incomingPositions.empty()) {
-                std::sort(incomingPositions.begin(), incomingPositions.end());
-                size_t mid = incomingPositions.size() / 2;
-                if (incomingPositions.size() % 2 == 0) {
-                    median = (incomingPositions[mid - 1] + incomingPositions[mid]) / 2.0f;
-                } else {
-                    median = incomingPositions[mid];
-                }
-            } else {
-                // No incoming edges, use current position as median
-                auto it = std::find(layers[layerIdx].begin(), layers[layerIdx].end(), nodeId);
-                median = static_cast<float>(it - layers[layerIdx].begin());
+            printf("  Iteration %d: %d crossings\n", iteration + 1, crossingCount);
+
+            if (crossingCount < bestCrossingCount) {
+                bestCrossingCount = crossingCount;
+                bestLayers = layers;
             }
 
-            nodeMedians.push_back({median, nodeId});
+            // Early exit if no crossings
+            if (crossingCount == 0) {
+                printf("  No crossings found - stopping early\n");
+                break;
+            }
         }
+    }
 
-        // Sort by median position
-        std::sort(nodeMedians.begin(), nodeMedians.end());
+    // Use best result
+    layers = bestLayers;
+    printf("Final crossing count: %d\n", bestCrossingCount);
 
-        // Update layer with sorted order
-        layers[layerIdx].clear();
-        for (const auto& [median, nodeId] : nodeMedians) {
-            layers[layerIdx].push_back(nodeId);
+    // Print crossing details per layer pair
+    printf("\nCrossing breakdown by layer pair:\n");
+    for (int layerIdx = 0; layerIdx < maxLayer; layerIdx++) {
+        int layerCrossings = 0;
+        for (size_t i = 0; i < layers[layerIdx].size(); i++) {
+            for (size_t j = i + 1; j < layers[layerIdx].size(); j++) {
+                int node1 = layers[layerIdx][i];
+                int node2 = layers[layerIdx][j];
+
+                for (int dst1 : outgoing[node1]) {
+                    if (nodeLayers[dst1] != layerIdx + 1) continue;
+                    auto it1 = std::find(layers[layerIdx + 1].begin(),
+                                       layers[layerIdx + 1].end(), dst1);
+                    if (it1 == layers[layerIdx + 1].end()) continue;
+                    int pos1 = it1 - layers[layerIdx + 1].begin();
+
+                    for (int dst2 : outgoing[node2]) {
+                        if (nodeLayers[dst2] != layerIdx + 1) continue;
+                        auto it2 = std::find(layers[layerIdx + 1].begin(),
+                                           layers[layerIdx + 1].end(), dst2);
+                        if (it2 == layers[layerIdx + 1].end()) continue;
+                        int pos2 = it2 - layers[layerIdx + 1].begin();
+
+                        if (pos1 > pos2) {
+                            layerCrossings++;
+                        }
+                    }
+                }
+            }
+        }
+        if (layerCrossings > 0) {
+            printf("  Layer %d->%d: %d crossings\n", layerIdx, layerIdx + 1, layerCrossings);
         }
     }
 

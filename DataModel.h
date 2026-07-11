@@ -96,6 +96,7 @@ public:
     // Test data generation
     void CreateTestHierarchy();
     void CreateLargeTestHierarchy();
+    void CreateLargeWideTestHierarchy();  // Wide graph with many nodes per layer
 
     // Port mapping helpers (for connection substitution)
     const Node* FindChildProvidingOutputPort(int parentId, int parentPortIdx) const;

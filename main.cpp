@@ -407,7 +407,8 @@ int main(int, char**)
             dataModel = new GraphData::DataModel();
             //dataModel->CreateNodesGrid(200000);  // 1000 nodes, 33 per row
             //dataModel->CreateTestHierarchy();  // Simple test: 3 roots + 4 children
-            dataModel->CreateLargeTestHierarchy();  // Larger test: 11 roots + 8 children
+            //dataModel->CreateLargeTestHierarchy();  // Larger test: 900 nodes, CNN+Transformer+FPN
+            dataModel->CreateLargeWideTestHierarchy();  // Wide test: ~1000 nodes, 10-15 per layer
 
             // Step 2: Create layout engine and compute positions
             layoutEngine = new LayoutEngine();
