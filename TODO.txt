@@ -1,6 +1,6 @@
 High priority:
 Fix bug where a subgraph within a subgraph cannot be opened because the click on the child subgraph is registered as a click to collapse the parent subgraph.
-Improve curve rednering anti-aliasing
+Improve curve rednering anti-aliasing (evaluate true math cruve per-pixel for edge in fragment shader)
 Add edge selection + shape text overlay
 Separate shader buffer setup code into separate functions (Draw Node, DrawCircle, DrawEdge) like DrawText is
 GPU and CPU rendering use totally different code paths to do the same thing with just rendering being different. Is there a way to abstract this?

@@ -22,6 +22,10 @@ public:
     // Expand/collapse state (view state, not data)
     std::set<int> expandedNodes_;  // Set of node IDs that are currently expanded
 
+    // Edge rendering mode (controls curve type through dummy nodes)
+    // 0=BezierDirect, 1=PolylineDummy, 2=CatmullRomDummy (default), 3=BezierChain
+    int edgeRenderMode_ = 2;  // Default to Catmull-Rom splines
+
     // Dummy nodes for long edges (internal to layout algorithm)
     struct DummyNode {
         int id;                // Unique ID for this dummy (negative to avoid collision with real nodes)
@@ -78,6 +82,10 @@ public:
     // Dummy node helpers
     std::vector<ImVec2> GetEdgeRoutePoints(int srcId, int dstId) const;
     bool IsDummyNode(int nodeId) const { return nodeId < 0; }
+
+    // Edge rendering mode control
+    void SetEdgeRenderMode(int mode) { edgeRenderMode_ = mode; }
+    int GetEdgeRenderMode() const { return edgeRenderMode_; }
 
     // Configuration (for grid layout)
     void SetGridParameters(float nodeW, float nodeH, float hSpacing, float vSpacing);

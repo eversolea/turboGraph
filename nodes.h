@@ -55,6 +55,15 @@ namespace ImGui
         ImGuiNodesConnectionStateFlag_Consider	= 1 << 2
     };
 
+    // Edge rendering mode (controls how edges route through graph)
+    enum EdgeRenderMode_
+    {
+        EdgeRenderMode_BezierDirect = 0,     // Original: Bezier curve, ignores dummy nodes (port→port)
+        EdgeRenderMode_PolylineDummy,        // Straight lines through dummy node positions
+        EdgeRenderMode_CatmullRomDummy,      // Catmull-Rom spline through dummy nodes (CURRENT)
+        EdgeRenderMode_BezierChain           // Chained Bezier segments through dummy nodes
+    };
+
 	enum NodeStateFlag_
 	{
 		NodeStateFlag_Default			= 0,

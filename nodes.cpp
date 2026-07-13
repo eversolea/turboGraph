@@ -664,42 +664,32 @@ namespace ImGui
 			// TODO: Look up hover state from nodes_connections_ if needed
 			// For now, all edges are white (hover detection would require matching by node IDs)
 
-			// Create GPU connection segments for each pair of route points
-			for (size_t i = 0; i < routePoints.size() - 1; i++) {
-				ImVec2 p1 = routePoints[i];
-				ImVec2 p4 = routePoints[i + 1];
+			// Create GPU connection with full polyline (for Catmull-Rom spline)
+			GPUConnectionData gpuConn = {};
 
-				// CPU-side quick bbox culling
-				if (use_culling) {
-					float minX = (p1.x < p4.x) ? p1.x : p4.x;
-					float maxX = (p1.x > p4.x) ? p1.x : p4.x;
-					float minY = (p1.y < p4.y) ? p1.y : p4.y;
-					float maxY = (p1.y > p4.y) ? p1.y : p4.y;
+			// Copy control points (up to 8 max)
+			size_t numPointsToCopy = (routePoints.size() <= 8) ? routePoints.size() : 8;
 
-					minX -= 50.0f;
-					maxX += 50.0f;
-
-					if (maxX < culling_rect_.Min.x || minX > culling_rect_.Max.x ||
-					    maxY < culling_rect_.Min.y || minY > culling_rect_.Max.y) {
-						continue;  // Skip this segment
-					}
-				}
-
-				GPUConnectionData gpuConn;
-				gpuConn.p1 = p1;
-				gpuConn.p4 = p4;
-				gpuConn.color = color;
-				gpuConn.thickness = 2.0f / scale_;
-				gpuConn.padding[0] = 0.0f;
-				gpuConn.padding[1] = 0.0f;
-
-				gpuConnections.push_back(gpuConn);
+			// Safety check: routePoints should always be >= 2 (source port + dest port minimum)
+			if (numPointsToCopy < 2) {
+				continue;  // Skip invalid edge
 			}
+
+			for (size_t i = 0; i < numPointsToCopy; i++) {
+				gpuConn.controlPoints[i] = routePoints[i];
+			}
+
+			gpuConn.numPoints = static_cast<uint32_t>(numPointsToCopy);
+			gpuConn.color = color;
+			gpuConn.thickness = 2.0f / scale_;
+
+			gpuConnections.push_back(gpuConn);
 		}
 
 		// Render edges (GPU builds everything!)
 		if (!gpuConnections.empty()) {
-			gpuRenderer_->RenderEdgesGPUBuild(gpuConnections, culling_rect_, world_shift_, scale_);
+			int edgeMode = layoutEngine->GetEdgeRenderMode();
+			gpuRenderer_->RenderEdgesGPUBuild(gpuConnections, culling_rect_, world_shift_, scale_, edgeMode);
 		}
 
 		// Build circle endpoint data from edges
@@ -708,20 +698,20 @@ namespace ImGui
 
 		for (const auto& conn : gpuConnections) {
 			// Calculate circle radius to match ImGui's connector dot size
-			float dotRadius = (ImGuiNodesConnectorDotDiameter * 0.5f) * 19.0f;  
+			float dotRadius = (ImGuiNodesConnectorDotDiameter * 0.5f) * 19.0f;
 
-			// Start point circle (p1)
+			// Start point circle (first control point)
 			GPUCircleData startCircle;
-			startCircle.center = conn.p1;
+			startCircle.center = conn.controlPoints[0];
 			startCircle.radius = dotRadius;
 			startCircle.color = conn.color;
 			startCircle.padding[0] = 0.0f;
 			startCircle.padding[1] = 0.0f;
 			gpuCircles.push_back(startCircle);
 
-			// End point circle (p4)
+			// End point circle (last control point)
 			GPUCircleData endCircle;
-			endCircle.center = conn.p4;
+			endCircle.center = conn.controlPoints[conn.numPoints - 1];
 			endCircle.radius = dotRadius;
 			endCircle.color = conn.color;
 			endCircle.padding[0] = 0.0f;

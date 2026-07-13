@@ -1,16 +1,17 @@
 #version 430 core
 
-// Compute shader for generating Bezier curve vertices in parallel
-// Each thread processes one edge and generates 16 interpolated points
+// Compute shader for generating Catmull-Rom spline vertices in parallel
+// Each thread processes one edge polyline and generates smooth curve through all points
 
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
-// Input: Edge data (Bezier control points)
+// Input: Edge data (polyline control points for Catmull-Rom)
 struct EdgeData {
-    vec2 p1, p2, p3, p4;  // Bezier control points
+    vec2 controlPoints[8]; // Polyline: [port, node, ...dummies..., node, port]
+    uint numPoints;        // Number of valid control points (2 to 8)
     uint color;            // ABGR packed color
     float thickness;
-    vec2 padding;
+    float padding[3];
 };
 
 layout(std430, binding = 0) buffer EdgeBuffer {
@@ -28,21 +29,51 @@ layout(std430, binding = 1) buffer VertexBuffer {
     Vertex vertices[];
 };
 
+layout(std430, binding = 3) buffer VertexOffsetBuffer {
+    uint vertexOffsets[];  // Per-edge vertex start offset (prefix sum)
+};
+
 uniform uint numEdges;
+uniform int edgeRenderMode;  // 0=BezierDirect, 1=Polyline, 2=CatmullRom, 3=BezierChain
 
-// Linear interpolation (straight lines for dummy node chains)
-// Note: p2 and p3 control points are ignored for straight line rendering
-vec2 cubicBezier(vec2 p1, vec2 p2, vec2 p3, vec2 p4, float t) {
-    // Straight line: lerp between start (p1) and end (p4)
-    return mix(p1, p4, t);
+// Linear interpolation (straight line)
+vec2 linearInterp(vec2 p1, vec2 p2, float t) {
+    return mix(p1, p2, t);
+}
 
-    // Original cubic Bezier math (commented out for straight lines):
-    // float u = 1.0 - t;
-    // float uu = u * u;
-    // float uuu = uu * u;
-    // float tt = t * t;
-    // float ttt = tt * t;
-    // return uuu * p1 + 3.0 * uu * t * p2 + 3.0 * u * tt * p3 + ttt * p4;
+// Catmull-Rom spline segment evaluation
+// Given 4 control points (p0, p1, p2, p3), evaluates smooth curve from p1 to p2
+// The curve passes through p1 and p2, using p0 and p3 to calculate tangents
+vec2 catmullRom(vec2 p0, vec2 p1, vec2 p2, vec2 p3, float t) {
+    float t2 = t * t;
+    float t3 = t2 * t;
+
+    // Catmull-Rom basis matrix (tau = 0.5 for uniform parameterization)
+    vec2 result = 0.5 * (
+        (2.0 * p1) +
+        (-p0 + p2) * t +
+        (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2 +
+        (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3
+    );
+
+    return result;
+}
+
+// Cubic Bezier curve (for chained Bezier mode)
+// p1 and p2 are endpoints, control points calculated from neighbors
+vec2 cubicBezier(vec2 p0, vec2 p1, vec2 p2, vec2 p3, float t) {
+    // Calculate control points: 1/3 of the way from endpoint toward neighbor
+    vec2 cp1 = p1 + (p2 - p0) * 0.16667;  // p1 + (tangent from p0 to p2) / 6
+    vec2 cp2 = p2 - (p3 - p1) * 0.16667;  // p2 - (tangent from p1 to p3) / 6
+
+    // Standard cubic Bezier formula
+    float u = 1.0 - t;
+    float uu = u * u;
+    float uuu = uu * u;
+    float tt = t * t;
+    float ttt = tt * t;
+
+    return uuu * p1 + 3.0 * uu * t * cp1 + 3.0 * u * tt * cp2 + ttt * p2;
 }
 
 void main() {
@@ -51,20 +82,85 @@ void main() {
 
     EdgeData edge = edges[edgeIdx];
 
-    const int SEGMENTS = 16;  // 17 points = 16 segments
+    // Handle degenerate case (less than 2 points shouldn't happen due to CPU validation)
+    if (edge.numPoints < 2) return;
 
-    // Generate 17 interpolated points along the Bezier curve
-    vec2 points[17];
-    for (int i = 0; i <= SEGMENTS; i++) {
-        float t = float(i) / float(SEGMENTS);
-        points[i] = cubicBezier(edge.p1, edge.p2, edge.p3, edge.p4, t);
+    const int SEGMENTS = 16;  // Points per spline segment
+
+    // Total output points: (numPoints - 1) segments * 16 points each + 1 final point
+    int totalSegments = int(edge.numPoints) - 1;
+    int totalPoints = totalSegments * SEGMENTS + 1;
+
+    // Generate smooth curve through all control points using Catmull-Rom
+    vec2 points[129];  // Max: 8 control points = 7 segments * 16 + 1 = 113 points
+    int pointIdx = 0;
+
+    for (int seg = 0; seg < totalSegments; seg++) {
+        // Get 4 control points for this segment
+        vec2 p0, p1, p2, p3;
+
+        // p1 and p2 are the current segment endpoints
+        p1 = edge.controlPoints[seg];
+        p2 = edge.controlPoints[seg + 1];
+
+        // p0: previous point (or duplicate p1 if at start)
+        if (seg == 0) {
+            p0 = p1 - (p2 - p1);  // Reflect tangent for natural endpoint
+        } else {
+            p0 = edge.controlPoints[seg - 1];
+        }
+
+        // p3: next point (or duplicate p2 if at end)
+        if (seg == totalSegments - 1) {
+            p3 = p2 + (p2 - p1);  // Reflect tangent for natural endpoint
+        } else {
+            p3 = edge.controlPoints[seg + 2];
+        }
+
+        // Interpolate SEGMENTS points from p1 to p2 using selected mode
+        for (int i = 0; i < SEGMENTS; i++) {
+            float t = float(i) / float(SEGMENTS);
+
+            if (edgeRenderMode == 0) {
+                // Mode 0: Classic Bezier with horizontal control points
+                // Control points offset horizontally for left-to-right flow
+                vec2 cp1 = p1 + vec2(-50.0, 0.0);  // Control point near source
+                vec2 cp2 = p2 + vec2(+50.0, 0.0);  // Control point near dest
+
+                // Standard cubic Bezier
+                float u = 1.0 - t;
+                float uu = u * u;
+                float uuu = uu * u;
+                float tt = t * t;
+                float ttt = tt * t;
+                points[pointIdx++] = uuu * p1 + 3.0 * uu * t * cp1 + 3.0 * u * tt * cp2 + ttt * p2;
+            } else if (edgeRenderMode == 1) {
+                // Mode 1: Polyline (linear interpolation)
+                points[pointIdx++] = linearInterp(p1, p2, t);
+            } else if (edgeRenderMode == 2) {
+                // Mode 2: Catmull-Rom spline (default)
+                points[pointIdx++] = catmullRom(p0, p1, p2, p3, t);
+            } else if (edgeRenderMode == 3) {
+                // Mode 3: Chained Bezier curves
+                points[pointIdx++] = cubicBezier(p0, p1, p2, p3, t);
+            } else {
+                // Unknown mode: fallback to linear
+                points[pointIdx++] = linearInterp(p1, p2, t);
+            }
+        }
     }
+
+    // Add final point
+    points[pointIdx++] = edge.controlPoints[edge.numPoints - 1];
 
     // Generate triangles for thick line (each segment = 2 triangles = 6 vertices)
     float halfThickness = edge.thickness * 0.5;
-    uint baseVertexIdx = edgeIdx * SEGMENTS * 6;
 
-    for (int i = 0; i < SEGMENTS; i++) {
+    // Use sparse packing: read vertex offset from buffer (no waste!)
+    uint baseVertexIdx = vertexOffsets[edgeIdx];
+
+    // Write actual edge segments (only what we need, tightly packed) - "sparse vertex packing"
+    for (int i = 0; i < totalPoints - 1; i++) {
         vec2 p0 = points[i];
         vec2 p1 = points[i + 1];
 
@@ -98,4 +194,6 @@ void main() {
         vertices[baseVertexIdx + i * 6 + 5].pos = v3;
         vertices[baseVertexIdx + i * 6 + 5].color = edge.color;
     }
+
+    //sparse packing means we only write what we need
 }

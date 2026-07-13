@@ -345,7 +345,7 @@ int main(int, char**)
     static ImGui::GraphView graphView;
 
     // GPU rendering configuration (set to true to enable GPU-accelerated rendering)
-    bool useGPURendering = true;  // Enable GPU rendering
+    bool useGPURendering = false;  // Enable GPU rendering
     GPURenderer gpuRenderer;
 
     bool nodeSetup = false;
@@ -407,8 +407,8 @@ int main(int, char**)
             dataModel = new GraphData::DataModel();
             //dataModel->CreateNodesGrid(200000);  // 1000 nodes, 33 per row
             //dataModel->CreateTestHierarchy();  // Simple test: 3 roots + 4 children
-            //dataModel->CreateLargeTestHierarchy();  // Larger test: 900 nodes, CNN+Transformer+FPN
-            dataModel->CreateLargeWideTestHierarchy();  // Wide test: ~1000 nodes, 10-15 per layer
+            dataModel->CreateLargeTestHierarchy();  // Larger test: 900 nodes, CNN+Transformer+FPN
+            //dataModel->CreateLargeWideTestHierarchy();  // Wide test: ~1000 nodes, 10-15 per layer
 
             // Step 2: Create layout engine and compute positions
             layoutEngine = new LayoutEngine();
@@ -423,6 +423,7 @@ int main(int, char**)
             // Choose layout algorithm:
             //layoutEngine->ComputeLayout(*dataModel);          // Grid layout (simple, fast)
             layoutEngine->ComputeLayoutLayered(*dataModel);  // Layered layout (hierarchical, reduces crossings)
+            layoutEngine->SetEdgeRenderMode(0);
 
             // Step 3: Set Architecture pointers
             graphView.SetDataModel(dataModel);
@@ -449,7 +450,7 @@ int main(int, char**)
                  printf("GPU rendering unavailable, using CPU path\n");
             }
 
-            // Step 4: Get world bounds from layout engine (replaces CalculateNodesBounds)
+            // Step 4: Get world bounds from layout engine
             ImRect worldBounds = layoutEngine->GetWorldBounds();
             width = (int)worldBounds.GetWidth();
             height = (int)worldBounds.GetHeight();

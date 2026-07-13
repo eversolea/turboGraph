@@ -5,25 +5,26 @@
 
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
-// Input: Connection data (start/end positions + color/thickness)
+// Input: Connection data (polyline with up to 8 control points)
 struct ConnectionData {
-    vec2 p1;             // Start position (output connector on source node)
-    vec2 p4;             // End position (input connector on dest node)
+    vec2 controlPoints[8]; // Polyline: [port, node, ...dummies..., node, port]
+    uint numPoints;        // Number of valid control points (2 to 8)
     uint color;
     float thickness;
-    vec2 padding;
+    float padding[3];
 };
 
 layout(std430, binding = 0) buffer ConnectionBuffer {
     ConnectionData connections[];
 };
 
-// Output: Full edge data (same format as GPUEdgeData)
+// Output: Full edge data (same format as bezier_compute.glsl input)
 struct EdgeData {
-    vec2 p1, p2, p3, p4;  // Bezier control points
+    vec2 controlPoints[8]; // Pass through polyline
+    uint numPoints;
     uint color;
     float thickness;
-    vec2 padding;
+    float padding[3];
 };
 
 layout(std430, binding = 2) buffer EdgeDataBuffer {
@@ -40,39 +41,35 @@ void main() {
 
     ConnectionData conn = connections[connIdx];
 
-    // Get connector positions
-    vec2 p1_world = conn.p1;
-    vec2 p4_world = conn.p4;
-
-    // Calculate Bezier control points (same logic as CPU)
-    vec2 p2_world = p1_world + vec2(-50.0, 0.0);
-    vec2 p3_world = p4_world + vec2(+50.0, 0.0);
-
-    // GPU Culling (optional - replaces 16 ImMin/ImMax calls on CPU!)
+    // GPU Culling: calculate bounding box of entire polyline
     if (useCulling != 0) {
-        // Calculate edge bounding box
-        float minX = min(min(p1_world.x, p2_world.x), min(p3_world.x, p4_world.x));
-        float minY = min(min(p1_world.y, p2_world.y), min(p3_world.y, p4_world.y));
-        float maxX = max(max(p1_world.x, p2_world.x), max(p3_world.x, p4_world.x));
-        float maxY = max(max(p1_world.y, p2_world.y), max(p3_world.y, p4_world.y));
+        // Find bbox of all control points
+        float minX = 99999.0;
+        float minY = 99999.0;
+        float maxX = -99999.0;
+        float maxY = -99999.0;
+
+        for (uint i = 0; i < conn.numPoints; i++) {
+            minX = min(minX, conn.controlPoints[i].x);
+            minY = min(minY, conn.controlPoints[i].y);
+            maxX = max(maxX, conn.controlPoints[i].x);
+            maxY = max(maxY, conn.controlPoints[i].y);
+        }
 
         // Check overlap with culling rect
         if (maxX < cullingRect.x || minX > cullingRect.z ||
             maxY < cullingRect.y || minY > cullingRect.w) {
-            // Outside culling rect - output dummy edge
-            edges[connIdx].p1 = vec2(-99999, -99999);
-            edges[connIdx].p2 = vec2(-99999, -99999);
-            edges[connIdx].p3 = vec2(-99999, -99999);
-            edges[connIdx].p4 = vec2(-99999, -99999);
+            // Outside culling rect - output dummy edge (zero points)
+            edges[connIdx].numPoints = 0;
             return;
         }
     }
 
-    // Output edge data
-    edges[connIdx].p1 = p1_world;
-    edges[connIdx].p2 = p2_world;
-    edges[connIdx].p3 = p3_world;
-    edges[connIdx].p4 = p4_world;
+    // Pass through polyline data (no modification needed)
+    for (uint i = 0; i < 8; i++) {
+        edges[connIdx].controlPoints[i] = conn.controlPoints[i];
+    }
+    edges[connIdx].numPoints = conn.numPoints;
     edges[connIdx].color = conn.color;
     edges[connIdx].thickness = conn.thickness;
 }

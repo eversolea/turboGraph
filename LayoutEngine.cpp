@@ -691,23 +691,127 @@ void LayoutEngine::ComputeLayoutLayered(const GraphData::DataModel& model) {
         }
     }
 
-    // Second pass: Position nodes using accumulated layer widths
+    // Second pass: Position nodes horizontally and compute initial vertical positions
     float currentX = layoutPadding;
+    std::map<int, float> nodeYPositions;  // Temporary Y positions (will be refined)
+
     for (size_t layerIdx = 0; layerIdx < layers.size(); layerIdx++) {
         const auto& layer = layers[layerIdx];
-
         if (layer.empty()) continue;
 
-        float yStart = layoutPadding;  // Top-aligned
-
-        // Position nodes in this layer
+        // Initial vertical positions (evenly spaced)
+        float yStart = layoutPadding;
         for (size_t i = 0; i < layer.size(); i++) {
             int nodeId = layer[i];
+            nodeYPositions[nodeId] = yStart + i * (nodeHeight_ + verticalSpacing_);
+        }
 
+        // Advance X position
+        currentX += maxLayerWidths[layerIdx] + layerSpacing;
+    }
+
+    // Phase 3a: Barycenter-based vertical positioning to minimize edge bending
+    // Alternate forward/backward passes to position nodes at median Y of neighbors
+    printf("\nPhase 3a: Vertical Positioning (Barycenter)\n");
+    const int NUM_PASSES = 8;  // Number of smoothing iterations
+    for (int pass = 0; pass < NUM_PASSES; pass++) {
+        bool isForwardPass = (pass % 2 == 0);
+
+        if (isForwardPass) {
+            // Forward pass: position based on incoming neighbors (left-to-right)
+            for (int layerIdx = 1; layerIdx <= maxLayer; layerIdx++) {
+                for (int nodeId : layers[layerIdx]) {
+                    std::vector<float> neighborYs;
+
+                    // Collect Y positions of incoming neighbors
+                    for (int predId : incoming[nodeId]) {
+                        if (nodeYPositions.find(predId) != nodeYPositions.end()) {
+                            neighborYs.push_back(nodeYPositions[predId] + nodeHeight_ / 2.0f);
+                        }
+                    }
+
+                    if (!neighborYs.empty()) {
+                        // Position at median of neighbors (robust to outliers)
+                        std::sort(neighborYs.begin(), neighborYs.end());
+                        float medianY = neighborYs[neighborYs.size() / 2];
+                        nodeYPositions[nodeId] = medianY - nodeHeight_ / 2.0f;
+                    }
+                }
+
+                // Sort layer by Y position and apply spacing constraints (no overlap)
+                std::vector<std::pair<float, int>> sortedNodes;
+                for (int nodeId : layers[layerIdx]) {
+                    sortedNodes.push_back({nodeYPositions[nodeId], nodeId});
+                }
+                std::sort(sortedNodes.begin(), sortedNodes.end());
+
+                // Apply minimum spacing constraint
+                float currentY = layoutPadding;
+                for (auto& [oldY, nodeId] : sortedNodes) {
+                    nodeYPositions[nodeId] = std::max(nodeYPositions[nodeId], currentY);
+                    currentY = nodeYPositions[nodeId] + nodeHeight_ + verticalSpacing_;
+                }
+            }
+        } else {
+            // Backward pass: position based on outgoing neighbors (right-to-left)
+            for (int layerIdx = maxLayer - 1; layerIdx >= 0; layerIdx--) {
+                for (int nodeId : layers[layerIdx]) {
+                    std::vector<float> neighborYs;
+
+                    // Collect Y positions of outgoing neighbors
+                    for (int succId : outgoing[nodeId]) {
+                        if (nodeYPositions.find(succId) != nodeYPositions.end()) {
+                            neighborYs.push_back(nodeYPositions[succId] + nodeHeight_ / 2.0f);
+                        }
+                    }
+
+                    if (!neighborYs.empty()) {
+                        // Position at median of neighbors
+                        std::sort(neighborYs.begin(), neighborYs.end());
+                        float medianY = neighborYs[neighborYs.size() / 2];
+                        nodeYPositions[nodeId] = medianY - nodeHeight_ / 2.0f;
+                    }
+                }
+
+                // Sort layer by Y position and apply spacing constraints
+                std::vector<std::pair<float, int>> sortedNodes;
+                for (int nodeId : layers[layerIdx]) {
+                    sortedNodes.push_back({nodeYPositions[nodeId], nodeId});
+                }
+                std::sort(sortedNodes.begin(), sortedNodes.end());
+
+                // Apply minimum spacing constraint
+                float currentY = layoutPadding;
+                for (auto& [oldY, nodeId] : sortedNodes) {
+                    nodeYPositions[nodeId] = std::max(nodeYPositions[nodeId], currentY);
+                    currentY = nodeYPositions[nodeId] + nodeHeight_ + verticalSpacing_;
+                }
+            }
+        }
+    }
+
+    // Third pass: Normalize Y positions so topmost node starts at layoutPadding (top of viewport)
+    float minY = 1e9f;
+    for (const auto& [nodeId, y] : nodeYPositions) {
+        minY = std::min(minY, y);
+    }
+    float yOffset = layoutPadding - minY;  // Shift to align top node with padding
+
+    // Apply offset to all Y positions
+    for (auto& [nodeId, y] : nodeYPositions) {
+        y += yOffset;
+    }
+
+    // Fourth pass: Assign final X,Y positions
+    currentX = layoutPadding;
+    for (size_t layerIdx = 0; layerIdx < layers.size(); layerIdx++) {
+        const auto& layer = layers[layerIdx];
+        if (layer.empty()) continue;
+
+        for (int nodeId : layer) {
             ImVec2 pos;
             pos.x = currentX;
-            pos.y = yStart + i * (nodeHeight_ + verticalSpacing_);
-
+            pos.y = nodeYPositions[nodeId];
             nodePositions_[nodeId] = pos;
         }
 
@@ -854,6 +958,16 @@ ImRect LayoutEngine::GetWorldBounds() const {
 std::vector<ImVec2> LayoutEngine::GetEdgeRoutePoints(int srcId, int dstId) const {
     std::vector<ImVec2> points;
 
+    // Mode 0: BezierDirect - always return 2 points (ignore dummy nodes)
+    if (edgeRenderMode_ == 0) {
+        if (HasNodePosition(srcId) && HasNodePosition(dstId)) {
+            points.push_back(GetNodePosition(srcId));
+            points.push_back(GetNodePosition(dstId));
+        }
+        return points;
+    }
+
+    // For all other modes (Polyline, CatmullRom, BezierChain), use dummy nodes if available
     // Check if this edge has dummy nodes (walk the dummy chain)
     // Look for a dummy with originalSrcId==srcId and originalDstId==dstId
     const DummyNode* firstDummy = nullptr;

@@ -40,12 +40,13 @@ struct GPUEdgeData {
 };
 
 // NEW: Lightweight connection data for GPU edge building (positions embedded, no lookup needed)
+// Supports Catmull-Rom splines through up to 8 control points (handles edges with many dummy nodes)
 struct GPUConnectionData {
-    ImVec2 p1;               // Start position (output connector on source node)
-    ImVec2 p4;               // End position (input connector on dest node)
+    ImVec2 controlPoints[8]; // Polyline points: [port, node1, ...dummies..., nodeN, port]
+    uint32_t numPoints;      // Number of valid control points (2 to 8)
     uint32_t color;          // ABGR packed color
     float thickness;
-    float padding[2];        // Align to 32 bytes
+    float padding[3];        // Padding for alignment
 };
 
 // GPU-side node data (uploaded for instanced rendering)
@@ -99,7 +100,8 @@ public:
     void RenderEdgesGPUBuild(const std::vector<GPUConnectionData>& connections,
                              const ImRect& cullingRect,
                              const ImVec2& worldShift,
-                             float scale);
+                             float scale,
+                             int edgeRenderMode = 2);  // 0=BezierDirect, 1=Polyline, 2=CatmullRom, 3=BezierChain
 
     // Render node rectangles to currently bound FBO
     void RenderNodeRects(const std::vector<GPUNodeData>& nodes,
@@ -153,6 +155,7 @@ private:
     // NEW: GPU-build buffers
     GLuint connectionBuffer_;       // SSBO: connection positions (lightweight)
     GLuint gpuBuildComputeProgram_; // NEW: Compute shader that builds edges from connections
+    GLuint vertexOffsetBuffer_;     // SSBO: per-edge vertex offsets (for variable packing)
     GLuint textDataBuffer_;         // SSBO: character instance data
     GLuint circleDataBuffer_;       // SSBO: circle instance data
 
