@@ -23,6 +23,7 @@
 #include <vector>
 #include <limits>
 #include <algorithm>
+#include <chrono>
 #include "TileCache.h"
 #include "nodes.h" //Also includes DataMOdel.h and LayoutEngine.h
 #include "GLFunctions.h"
@@ -345,7 +346,7 @@ int main(int, char**)
     static ImGui::GraphView graphView;
 
     // GPU rendering configuration (set to true to enable GPU-accelerated rendering)
-    bool useGPURendering = false;  // Enable GPU rendering
+    bool useGPURendering = true;  // Enable GPU rendering
     GPURenderer gpuRenderer;
 
     bool nodeSetup = false;
@@ -405,9 +406,9 @@ int main(int, char**)
 
             // Step 1: Create data model (simulated backend)
             dataModel = new GraphData::DataModel();
-            //dataModel->CreateNodesGrid(200000);  // 1000 nodes, 33 per row
+            dataModel->CreateNodesGrid(200000);  // 1000 nodes, 33 per row
             //dataModel->CreateTestHierarchy();  // Simple test: 3 roots + 4 children
-            dataModel->CreateLargeTestHierarchy();  // Larger test: 900 nodes, CNN+Transformer+FPN
+            //dataModel->CreateLargeTestHierarchy();  // Larger test: 900 nodes, CNN+Transformer+FPN
             //dataModel->CreateLargeWideTestHierarchy();  // Wide test: ~1000 nodes, 10-15 per layer
 
             // Step 2: Create layout engine and compute positions
@@ -418,11 +419,11 @@ int main(int, char**)
                 50.0f,   // horizontalSpacing (used for layerSpacing = 2x)
                 50.0f    // verticalSpacing (gap between nodes in same layer)
             );
-            layoutEngine->SetNodesPerRow(447); //For Grid
+            //layoutEngine->SetNodesPerRow(447); //For Grid
 
             // Choose layout algorithm:
-            //layoutEngine->ComputeLayout(*dataModel);          // Grid layout (simple, fast)
-            layoutEngine->ComputeLayoutLayered(*dataModel);  // Layered layout (hierarchical, reduces crossings)
+            layoutEngine->ComputeLayout(*dataModel);          // Grid layout (simple, fast)
+            //layoutEngine->ComputeLayoutLayered(*dataModel);  // Layered layout (hierarchical, reduces crossings)
             layoutEngine->SetEdgeRenderMode(0);
 
             // Step 3: Set Architecture pointers
@@ -542,6 +543,11 @@ int main(int, char**)
         if (anyTilesDirty) {
             ImVec4 bg = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
 
+            // PROFILING: time the entire dirty-tile render loop
+            auto profLoopStart = std::chrono::high_resolution_clock::now();
+            int profTilesRendered = 0;
+            long long profRenderToTileUs = 0;  // accumulated RenderToTile() time only
+
             for (Tile* tile : visibleTiles) {
                 if (!tile->isDirty) continue;
 
@@ -596,8 +602,12 @@ int main(int, char**)
                     ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
                     ImGuiWindowFlags_NoBackground);
 
-                // Render nodes to this tile
+                // Render nodes to this tile (timed in isolation)
+                auto profRTTStart = std::chrono::high_resolution_clock::now();
                 graphView.RenderToTile(tile);
+                auto profRTTEnd = std::chrono::high_resolution_clock::now();
+                profRenderToTileUs += std::chrono::duration_cast<std::chrono::microseconds>(profRTTEnd - profRTTStart).count();
+                profTilesRendered++;
 
                 ImGui::End();
                 ImGui::Render();  // Must call Render() to finalize ImGui frame state
@@ -612,6 +622,12 @@ int main(int, char**)
 
                 tile->isDirty = false;
             }
+
+            auto profLoopEnd = std::chrono::high_resolution_clock::now();
+            long long profLoopMs = std::chrono::duration_cast<std::chrono::milliseconds>(profLoopEnd - profLoopStart).count();
+            printf("[PROFILE] Dirty-tile loop: %lld ms total | %d tiles | RenderToTile sum: %lld ms | overhead (alloc/ImGui/FBO): %lld ms\n",
+                   profLoopMs, profTilesRendered, profRenderToTileUs / 1000,
+                   profLoopMs - (profRenderToTileUs / 1000));
 
             printf("Rendered %d dirty tiles (%d total allocated)\n",
                    (int)visibleTiles.size(), tileCache.GetAllocatedTileCount());

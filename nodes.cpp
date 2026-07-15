@@ -4,6 +4,7 @@
 #include "GPURenderer.h"
 #include <algorithm>
 #include <unordered_map>
+#include <chrono>
 
 namespace ImGui
 {
@@ -331,8 +332,16 @@ namespace ImGui
 		// Track expanded parent nodes to draw boundaries
 		std::vector<int> expandedParentIds;
 
+		// PROFILING accumulators (static: summed across all tiles this render pass)
+		static long long profGetActiveUs = 0, profNodeLoopUs = 0, profConnCacheUs = 0, profConnLoopUs = 0;
+		static int profProcessNodesCalls = 0;
+
 		// First pass: Render active nodes (root + expanded children)
+		auto profGAStart = std::chrono::high_resolution_clock::now();
 		std::vector<const GraphData::Node*> activeNodes = layoutEngine->GetActiveNodes(*dataModel);
+		profGetActiveUs += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::high_resolution_clock::now() - profGAStart).count();
+
+		auto profNLStart = std::chrono::high_resolution_clock::now();
 		for (const GraphData::Node* dataNode : activeNodes)
 		{
 			// Get position + size from LayoutEngine
@@ -396,13 +405,19 @@ namespace ImGui
 				ImColor(0.2f, 0.3f, 0.8f, 0.1f));
 		}
 
+		profNodeLoopUs += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::high_resolution_clock::now() - profNLStart).count();
+
         // Second pass: Render connections (now that all NodeViews exist)
         // Build connection cache if needed (avoids 2M map lookups per frame)
+        auto profCCStart = std::chrono::high_resolution_clock::now();
         if (!connectionCacheValid_) {
             BuildConnectionCache();
+            connectionCacheValid_ = true;
         }
+        profConnCacheUs += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::high_resolution_clock::now() - profCCStart).count();
 
         // Render connections from cached array (fast!)
+        auto profCLStart = std::chrono::high_resolution_clock::now();
         for (const auto& conn : nodes_connections_)
         {
             // Calculate Bezier control points in world space (before transform)
@@ -438,6 +453,16 @@ namespace ImGui
             else
                 draw_list->AddBezierCubic(p1, p2, p3, p4, ImColor(1.0f, 1.0f, 1.0f, 1.0f), 2.0f * scale_);
         }
+		profConnLoopUs += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::high_resolution_clock::now() - profCLStart).count();
+
+		// PROFILING: report accumulated breakdown every N tiles (covers a full render pass)
+		profProcessNodesCalls++;
+		if (profProcessNodesCalls % 10 == 0) {
+			printf("[PROFILE ProcessNodes x%d] GetActiveNodes: %lld ms | NodeLoop: %lld ms | ConnCacheBuild: %lld ms | ConnLoop: %lld ms\n",
+			       profProcessNodesCalls,
+			       profGetActiveUs / 1000, profNodeLoopUs / 1000,
+			       profConnCacheUs / 1000, profConnLoopUs / 1000);
+		}
 
 		//DELETE ME
 		//for (int node_idx = 0; node_idx < nodes_.size(); ++node_idx)
