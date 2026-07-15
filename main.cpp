@@ -28,6 +28,7 @@
 #include "nodes.h" //Also includes DataMOdel.h and LayoutEngine.h
 #include "GLFunctions.h"
 #include "GPURenderer.h"
+#include "PhysicsLayoutSimulation.h"
 
 #ifdef _WIN32
 #include <psapi.h>
@@ -349,6 +350,10 @@ int main(int, char**)
     bool useGPURendering = true;  // Enable GPU rendering
     GPURenderer gpuRenderer;
 
+    // GPU physics layout simulation (SPH skeleton: press P to nudge nodes off-home).
+    PhysicsLayoutSimulation physicsSim;
+    bool physicsActive = false;  // true while an animation is settling (overlay draw + step)
+
     bool nodeSetup = false;
     bool nodesDirty = true;
     // Main loop with event-driven rendering
@@ -406,9 +411,9 @@ int main(int, char**)
 
             // Step 1: Create data model (simulated backend)
             dataModel = new GraphData::DataModel();
-            dataModel->CreateNodesGrid(200000);  // 1000 nodes, 33 per row
+            //dataModel->CreateNodesGrid(200000);  // 1000 nodes, 33 per row
             //dataModel->CreateTestHierarchy();  // Simple test: 3 roots + 4 children
-            //dataModel->CreateLargeTestHierarchy();  // Larger test: 900 nodes, CNN+Transformer+FPN
+            dataModel->CreateLargeTestHierarchy();  // Larger test: 900 nodes, CNN+Transformer+FPN
             //dataModel->CreateLargeWideTestHierarchy();  // Wide test: ~1000 nodes, 10-15 per layer
 
             // Step 2: Create layout engine and compute positions
@@ -422,8 +427,8 @@ int main(int, char**)
             //layoutEngine->SetNodesPerRow(447); //For Grid
 
             // Choose layout algorithm:
-            layoutEngine->ComputeLayout(*dataModel);          // Grid layout (simple, fast)
-            //layoutEngine->ComputeLayoutLayered(*dataModel);  // Layered layout (hierarchical, reduces crossings)
+            //layoutEngine->ComputeLayout(*dataModel);          // Grid layout (simple, fast)
+            layoutEngine->ComputeLayoutLayered(*dataModel);  // Layered layout (hierarchical, reduces crossings)
             layoutEngine->SetEdgeRenderMode(0);
 
             // Step 3: Set Architecture pointers
@@ -449,6 +454,11 @@ int main(int, char**)
                 }
             } else {
                  printf("GPU rendering unavailable, using CPU path\n");
+            }
+
+            // Step 3.6: Initialize + seed the physics layout simulation from the layout slots.
+            if (physicsSim.Initialize()) {
+                physicsSim.SeedFromLayout(layoutEngine->nodePositions_, layoutEngine->nodeSizes_);
             }
 
             // Step 4: Get world bounds from layout engine
@@ -658,6 +668,10 @@ int main(int, char**)
 
         // Get window position for tile positioning
         ImVec2 windowPos = ImGui::GetCursorScreenPos();
+
+        // Capture camera/window state for the end-of-frame physics overlay draw (below).
+        ImVec2 overlayWindowPos = windowPos;
+        ImVec2 overlayRegionAvail = regionAvail;
 
         // Always composite tiles to screen - the tiles themselves are cached textures
         // The expensive part (rendering nodes into FBO tiles) only happens when nodesDirty=true
@@ -923,8 +937,25 @@ int main(int, char**)
 
         ImGui::End();
 
+        // --- Physics layout simulation (SPH skeleton) ---
+        // Press P to nudge all nodes off-home; they spring back and settle.
+        if (physicsSim.IsSupported() && ImGui::IsKeyPressed(ImGuiKey_P, false)) {
+            physicsSim.NudgeAll(400.0f);
+            physicsActive = true;
+        }
+        if (physicsActive) {
+            physicsSim.Step(1.0f / 60.0f);
+            needsRender = true;          // keep the frame loop hot while animating
+            isInteracting = true;
+            if (physicsSim.IsSettled()) {
+                physicsActive = false;
+                printf("PhysicsLayoutSimulation: settled\n");
+            }
+        }
+
         ImGui::Begin("FPS Counter");
         ImGui::Text("FPS: %.1f", ImGui::GetIO().Framerate);
+        ImGui::Text("Physics: %s (press P to nudge)", physicsActive ? "ACTIVE" : "settled");
 
         // Tile statistics (reuse worldSize from earlier in the loop)
         int allocatedTiles = tileCache.GetAllocatedTileCount();
@@ -941,6 +972,16 @@ int main(int, char**)
         glClearColor(clear_color.x, clear_color.y, clear_color.z, clear_color.w);
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+
+        // Physics overlay: while the sim is active, draw nodes directly from the particle SSBO
+        // on top of the composited tiles (foundation for the SPH expand/collapse animation).
+        if (physicsActive && useGPURendering && gpuRenderer.IsSupported()) {
+            gpuRenderer.RenderParticleNodes(
+                physicsSim.GetParticleBuffer(), physicsSim.GetParticleCount(),
+                cameraOffset, cameraZoom, overlayWindowPos,
+                ImVec2((float)window_width, (float)window_height));
+        }
+
         SDL_GL_SwapWindow(window);
 
 

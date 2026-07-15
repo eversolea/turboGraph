@@ -130,6 +130,13 @@ public:
                               ImU32 outlineColor,
                               float borderWidth = 3.0f);
 
+    // Render nodes directly from a physics particle SSBO (overlay path for SPH animation).
+    // Reads live positions from particleBuffer (bound at SSBO binding 0), draws each of
+    // particleCount nodes as a camera-transformed quad to the currently bound framebuffer.
+    void RenderParticleNodes(GLuint particleBuffer, int particleCount,
+                             ImVec2 cameraOffset, float cameraZoom,
+                             ImVec2 windowPos, ImVec2 viewportSize);
+
     // Check if GPU rendering is supported
     bool IsSupported() const { return isSupported_; }
 
@@ -144,6 +151,8 @@ private:
     GLuint bezierComputeProgram_;   // Compute shader for Bezier vertex generation
     GLuint edgeRenderProgram_;      // Vertex + Fragment shader for edge rendering
     GLuint nodeRenderProgram_;      // Vertex + Fragment shader for node rendering
+    GLuint particleNodeProgram_;    // Vertex + Fragment shader for node rendering from physics SSBO
+    GLuint particleNodeVAO_;        // Empty VAO for attribute-less particle node draws
     GLuint textRenderProgram_;      // Vertex + Fragment shader for SDF text rendering
     GLuint circleRenderProgram_;    // Vertex + Fragment shader for circle rendering
 

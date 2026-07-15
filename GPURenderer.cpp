@@ -20,6 +20,8 @@ GPURenderer::GPURenderer()
     : bezierComputeProgram_(0)
     , edgeRenderProgram_(0)
     , nodeRenderProgram_(0)
+    , particleNodeProgram_(0)
+    , particleNodeVAO_(0)
     , textRenderProgram_(0)
     , circleRenderProgram_(0)
     , edgeDataBuffer_(0)
@@ -49,6 +51,8 @@ GPURenderer::~GPURenderer() {
     if (gpuBuildComputeProgram_) glDeleteProgram(gpuBuildComputeProgram_);
     if (edgeRenderProgram_) glDeleteProgram(edgeRenderProgram_);
     if (nodeRenderProgram_) glDeleteProgram(nodeRenderProgram_);
+    if (particleNodeProgram_) glDeleteProgram(particleNodeProgram_);
+    if (particleNodeVAO_) glDeleteVertexArrays(1, &particleNodeVAO_);
     if (textRenderProgram_) glDeleteProgram(textRenderProgram_);
     if (circleRenderProgram_) glDeleteProgram(circleRenderProgram_);
     if (edgeDataBuffer_) glDeleteBuffers(1, &edgeDataBuffer_);
@@ -151,6 +155,30 @@ bool GPURenderer::Initialize() {
     if (!nodeRenderProgram_) {
         printf("ERROR: Failed to link node rendering program\n");
         return false;
+    }
+
+    // Compile particle-node overlay shaders (reads positions from physics SSBO).
+    // Reuses node_render.frag; only the vertex stage differs.
+    {
+        std::string partVertSrc = LoadShaderFile("shaders/node_particle.vert");
+        if (partVertSrc.empty()) {
+            printf("ERROR: Failed to load node_particle.vert\n");
+            return false;
+        }
+        GLuint partVert = CompileShader(GL_VERTEX_SHADER, partVertSrc.c_str());
+        GLuint partFrag = CompileShader(GL_FRAGMENT_SHADER, nodeFragSrc.c_str());
+        if (!partVert || !partFrag) {
+            printf("ERROR: Failed to compile particle-node shaders\n");
+            return false;
+        }
+        particleNodeProgram_ = LinkProgram(partVert, partFrag);
+        glDeleteShader(partVert);
+        glDeleteShader(partFrag);
+        if (!particleNodeProgram_) {
+            printf("ERROR: Failed to link particle-node program\n");
+            return false;
+        }
+        glGenVertexArrays(1, &particleNodeVAO_);  // Empty VAO; draws are attribute-less
     }
 
     // Compile text rendering shaders
@@ -542,6 +570,31 @@ void GPURenderer::RenderNodeRects(const std::vector<GPUNodeData>& nodes,
 
     glBindVertexArray(nodeVAO_);
     glDrawArraysInstanced(GL_TRIANGLES, 0, 6, (GLsizei)nodes.size());  // 6 vertices per quad, N instances
+    glBindVertexArray(0);
+}
+
+void GPURenderer::RenderParticleNodes(GLuint particleBuffer, int particleCount,
+                                      ImVec2 cameraOffset, float cameraZoom,
+                                      ImVec2 windowPos, ImVec2 viewportSize) {
+    if (!isSupported_ || particleBuffer == 0 || particleCount <= 0) return;
+
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_CULL_FACE);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+    glUseProgram(particleNodeProgram_);
+    glUniform2f(glGetUniformLocation(particleNodeProgram_, "cameraOffset"), cameraOffset.x, cameraOffset.y);
+    glUniform1f(glGetUniformLocation(particleNodeProgram_, "cameraZoom"), cameraZoom);
+    glUniform2f(glGetUniformLocation(particleNodeProgram_, "windowPos"), windowPos.x, windowPos.y);
+    glUniform2f(glGetUniformLocation(particleNodeProgram_, "viewportSize"), viewportSize.x, viewportSize.y);
+
+    // Particle SSBO is read by the vertex shader at binding 0.
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, particleBuffer);
+
+    glBindVertexArray(particleNodeVAO_);
+    glDrawArraysInstanced(GL_TRIANGLES, 0, 6, (GLsizei)particleCount);  // 6 verts/quad, N instances
     glBindVertexArray(0);
 }
 

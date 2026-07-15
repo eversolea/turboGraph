@@ -27,6 +27,8 @@ set(SOURCES
     LayoutEngine.h
     GPURenderer.cpp
     GPURenderer.h
+    PhysicsLayoutSimulation.cpp
+    PhysicsLayoutSimulation.h
     GLFunctions.h
     BMFont.cpp
     BMFont.h
