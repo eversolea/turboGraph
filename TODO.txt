@@ -1,4 +1,19 @@
+
+Optimization -  The inefficiency I described is real. In the CPU path (ProcessNodes, nodes.cpp:336-357), per tile:
+
+  for (dataNode : activeNodes) {              // all 200k, every tile
+      ImVec2 pos = layoutEngine->GetNodePosition(dataNode->id);   // std::map lookup
+      NodeView* viewNode = GetNodeView(*dataNode, pos);           // more map lookups; may TranslateNode
+      ...
+      if (use_culling && !culling_rect_.Overlaps(viewNode->area_node_)) { culled++; continue; }  // cull LAST
+  }
+
+  The cull test happens after GetNodePosition + GetNodeView. So each of the ~196,600 nodes that get culled per tile still pays for map lookups (and on first touch, full NodeView
+  construction + BuildNodeGeometry). Across 66 tiles that's ~13M node visits, most doing throwaway work. Cost scales O(tiles × totalNodes).
+
+
 High priority:
+
 Fix bug where a subgraph within a subgraph cannot be opened because the click on the child subgraph is registered as a click to collapse the parent subgraph.
 Improve curve rednering anti-aliasing (evaluate true math cruve per-pixel for edge in fragment shader)
 Add edge selection + shape text overlay
