@@ -21,7 +21,7 @@ struct Particle {
     float density;
     float pressure;
     uint flags;
-    float _pad;
+    float homeScale;
 };
 
 layout(std430, binding = 0) buffer ParticleBuffer { Particle particles[]; };

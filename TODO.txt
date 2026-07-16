@@ -12,6 +12,16 @@ Optimization -  The inefficiency I described is real. In the CPU path (ProcessNo
   construction + BuildNodeGeometry). Across 66 tiles that's ~13M node visits, most doing throwaway work. Cost scales O(tiles × totalNodes).
 
 
+ So you have a real choice for the feel you want:
+  - Pure SPH (current): organic, fluid, nodes may overlap transiently. Looks like liquid.
+  - SPH + hard collision: add the gvk-style short-range collision term so nodes behave like they can't overlap. Looks like packed objects making room.
+
+
+Children and neighbors want different spring stiffness — children need a firm pull to their target, neighbors need a loose one so they yield. A
+  clean way is a per-particle home stiffness (firm for the freshly-spawned children, loose for displaced neighbors), so both behaviors coexist instead of fighting over one global
+  knob.
+
+
 High priority:
 
 Fix bug where a subgraph within a subgraph cannot be opened because the click on the child subgraph is registered as a click to collapse the parent subgraph.

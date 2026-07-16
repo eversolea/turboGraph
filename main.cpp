@@ -353,6 +353,18 @@ int main(int, char**)
     // GPU physics layout simulation (SPH skeleton: press P to nudge nodes off-home).
     PhysicsLayoutSimulation physicsSim;
     bool physicsActive = false;  // true while an animation is settling (overlay draw + step)
+    // State captured when an expand/collapse animation begins, consumed once on settle to commit
+    // the animated positions into the layout (tiles + hit-test).
+    bool physicsCommitPending = false;
+    std::map<int, ImVec2> physicsOldPositions;  // layout snapshot before the transition
+    std::map<int, ImVec2> physicsNewSizes;      // sizes for nodes appearing this transition (children)
+    int physicsParentId = -1;                   // parent being expanded (removed from layout on commit)
+    // Collapse-specific state (two-phase: children shrink in, then neighbors spring home).
+    bool physicsCollapsePending = false;
+    int  physicsCollapsePhase = 0;              // 1 = children shrinking, 2 = neighbors returning
+    int  physicsCollapseParentId = -1;          // the parent reappearing after collapse
+    std::vector<int> physicsCollapseChildIds;   // children removed from the sim + layout on settle
+    std::vector<int> physicsCollapseNeighbors;  // neighbors that spring home in phase 2
 
     bool nodeSetup = false;
     bool nodesDirty = true;
@@ -797,49 +809,54 @@ int main(int, char**)
                 int expandedSubgraphId = graphView.GetExpandedSubgraphAt(mouseWorld);
 
                 if (expandedSubgraphId != -1 && ImGui::GetIO().KeyShift) {
-                    // Clicked on subgraph boundary - collapse it
-                    
-                    //TODO AUSTIN: Don't take snapshot of all nodes (up to 200k!) into oldPositions. Just store the nodes that have collpased, pluse the reappearing parent node. These are the nodes that matter for Getchangedreigons
-                    std::map<int, ImVec2> oldPositions = layoutEngine->nodePositions_; //Capture old layout state
-                    layoutEngine->CollapseNode(expandedSubgraphId); //Collapse the subgraph
-
-                    //Recompute layout
-                    //layoutEngine->ComputeLayout(*dataModel);
-                    layoutEngine->ComputeLayoutLayered(*dataModel);
-
-                    //Update world bounds and minZoom
-                    ImRect worldBounds = layoutEngine->GetWorldBounds();
-                    width = (int)worldBounds.GetWidth();
-                    height = (int)worldBounds.GetHeight();
-
-                    // Recalculate minZoom after re-layout
-                    // Using nodeEditorSize (previous frame) instead of GetContentRegionAvail() b/c isn't valid yet during click handler
-                    RecalculateMinZoom(minZoom, cameraZoom, nodeEditorSize, width, height);
-
-                    //Find which regions changed (nodes + edges), then mark changed tiles dirty
-                    std::vector<ImRect> changedRegions = layoutEngine->GetChangedRegions(oldPositions, dataModel->GetConnections());
-                    for (const ImRect& region : changedRegions) {
-                        tileCache.MarkDirty(region);
-                    }
-
-                    // Selectively clear cache: only remove collapsed parent and its children
-                    const GraphData::Node* collapsedNode = dataModel->GetNode(expandedSubgraphId);
+                    // Clicked on subgraph boundary - SPH-animated collapse. Children rush inward to
+                    // the parent's slot and vanish on settle; neighbors flow back to fill the space.
+                    // NO relayout: neighbors return to their EXISTING fixed homes, which keeps the
+                    // nested case correct (a still-expanded outer subgraph's particles keep repelling).
+                    int parentId = expandedSubgraphId;
+                    const GraphData::Node* collapsedNode = dataModel->GetNode(parentId);
                     if (collapsedNode) {
-                        // Remove all children from cache
-                        for (int childId : collapsedNode->childNodeIds) {
-                            auto it = graphView.nodeViewCache_.find(childId);
-                            if (it != graphView.nodeViewCache_.end()) {
-                                delete it->second;
-                                graphView.nodeViewCache_.erase(it);
+                        // Snapshot current layout for the settle-time dirty-region pass.
+                        physicsOldPositions = layoutEngine->nodePositions_;
+
+                        // Children converge on the parent's ORIGINAL fixed Sugiyama slot (where the
+                        // parent will reappear) - NOT the current child centroid, which has drifted
+                        // during expand. GetFixedHome returns the top-left of that slot.
+                        ImVec2 parentHome = physicsSim.GetFixedHome(parentId);
+                        ImVec2 parentSz   = layoutEngine->GetNodeSize(parentId);
+                        ImVec2 centroid(parentHome.x + parentSz.x * 0.5f,
+                                        parentHome.y + parentSz.y * 0.5f);
+
+                        // Active subset = the collapsing children + neighbors near the centroid, so
+                        // the vacated space gets filled (proximity, like expand).
+                        std::vector<int> activeSubset;
+                        std::vector<int> childIds;
+                        for (int cid : collapsedNode->childNodeIds) {
+                            childIds.push_back(cid);
+                            activeSubset.push_back(cid);
+                        }
+                        std::vector<int> neighbors;
+                        const float returnRadius = 1600.0f;
+                        for (const auto& [id, pos] : layoutEngine->nodePositions_) {
+                            if (id < 0) continue;
+                            ImVec2 sz = layoutEngine->GetNodeSize(id);
+                            float cx = pos.x + sz.x * 0.5f, cy = pos.y + sz.y * 0.5f;
+                            float dx = cx - centroid.x, dy = cy - centroid.y;
+                            if (dx * dx + dy * dy <= returnRadius * returnRadius) {
+                                activeSubset.push_back(id);
+                                neighbors.push_back(id);
                             }
                         }
-                    }
-                    // Note: collapsed parent node will be recreated when it becomes active again
-                    graphView.connectionCacheValid_ = false;
 
-                    //Trigger re-render
-                    nodesDirty = true;
-                    needsRender = true;
+                        physicsSim.BeginCollapse(childIds, centroid, activeSubset);
+                        physicsActive = true;
+                        physicsCollapsePending = true;
+                        physicsCollapsePhase = 1;   // children shrinking inward
+                        physicsCollapseParentId = parentId;
+                        physicsCollapseChildIds = childIds;
+                        physicsCollapseNeighbors = neighbors;
+                        needsRender = true;
+                    }
                 }
                 else {
                     // Not on subgraph boundary, check if clicked on a node
@@ -848,44 +865,79 @@ int main(int, char**)
                     if (clickedNode) {
                         // Check if this is an expandable node and Shift is pressed
                         if (clickedNode->isExpandable && ImGui::GetIO().KeyShift) {
+                            int parentId = clickedNode->nodeId;
 
-                            //TODO AUSTIN: Don't take snapshot of all nodes (up to 200k!) into oldPositions. Just store the nodes that have expanded, pluse the disappearing parent node. These are the nodes that matter for Getchangedreigons
-                            //Capture old layout state for dirty region detection
-                            std::map<int, ImVec2> oldPositions = layoutEngine->nodePositions_;
+                            // SPH-animated expand. The parent's fixed slot is the spawn point;
+                            // children fly out from it to their mini-Sugiyama slots while SPH
+                            // pressure shoves neighbors aside. Neighbors keep their fixed homes.
+                            ImVec2 spawnPoint = layoutEngine->GetNodePosition(parentId);
+                            ImVec2 parentSize = layoutEngine->GetNodeSize(parentId);
+                            spawnPoint = ImVec2(spawnPoint.x + parentSize.x * 0.5f,
+                                                spawnPoint.y + parentSize.y * 0.5f);
 
-                            //Toggle expand state in LayoutEngine
-                            layoutEngine->ToggleExpand(clickedNode->nodeId);
+                            // Snapshot the current layout (neighbors' fixed homes) before expanding.
+                            physicsOldPositions = layoutEngine->nodePositions_;
 
-                            //Recompute layout with new hierarchy state
-                            //layoutEngine->ComputeLayout(*dataModel);
-                            layoutEngine->ComputeLayoutLayered(*dataModel);
+                            // Update hierarchy so children become active.
+                            layoutEngine->ExpandNode(parentId);
 
-                            //Update world bounds and minZoom
-                            ImRect worldBounds = layoutEngine->GetWorldBounds();
-                            width = (int)worldBounds.GetWidth();
-                            height = (int)worldBounds.GetHeight();
+                            // Mini-Sugiyama on JUST this subgraph, placed at the parent's slot.
+                            // These become the children's fixed homes.
+                            LayoutEngine::LayoutResult sub =
+                                layoutEngine->LayoutSubgraph(*dataModel, parentId, spawnPoint);
 
-                            // Recalculate minZoom after re-layout
-                            // Using nodeEditorSize (previous frame) instead of GetContentRegionAvail() b/c isn't valid yet during click handler
-                            RecalculateMinZoom(minZoom, cameraZoom, nodeEditorSize, width, height);
-
-                            //Find which regions changed (nodes + edges), mark them dirty
-                            std::vector<ImRect> changedRegions = layoutEngine->GetChangedRegions(oldPositions, dataModel->GetConnections());
-                            for (const ImRect& region : changedRegions) {
-                                tileCache.MarkDirty(region);
+                            // Build the target home/size set for ALL active nodes: neighbors keep
+                            // their existing slots, children get their subgraph slots. (Survivors'
+                            // homes are preserved inside BeginTransition; we still pass them so the
+                            // particle set matches the active node list.)
+                            std::map<int, ImVec2> homes = physicsOldPositions;  // neighbors
+                            std::map<int, ImVec2> sizes = layoutEngine->nodeSizes_;
+                            homes.erase(parentId);  // parent is replaced by its children
+                            for (const auto& [cid, cpos] : sub.positions) {
+                                if (cid < 0) continue;  // skip subgraph dummies
+                                homes[cid] = cpos;
+                                sizes[cid] = layoutEngine->GetNodeSize(cid);
                             }
 
-                            // Selectively clear cache: only remove expanded parent (it's being replaced by children)
-                            auto it = graphView.nodeViewCache_.find(clickedNode->nodeId);
+                            // Active subset = children + every node physically NEAR the parent.
+                            // Proximity (not graph topology) is what matters: the nodes that must
+                            // yield are the ones the expanding subgraph will crowd. Radius scales
+                            // with the subgraph's own extent so bigger subgraphs push more aside.
+                            std::vector<int> activeSubset;
+                            const GraphData::Node* parentNode = dataModel->GetNode(parentId);
+                            if (parentNode) {
+                                for (int cid : parentNode->childNodeIds) activeSubset.push_back(cid);
+                            }
+                            // Extent of the mini-Sugiyama result (how much space the children need).
+                            ImVec2 subMin(FLT_MAX, FLT_MAX), subMax(-FLT_MAX, -FLT_MAX);
+                            for (const auto& [cid, cpos] : sub.positions) {
+                                if (cid < 0) continue;
+                                subMin.x = ImMin(subMin.x, cpos.x); subMin.y = ImMin(subMin.y, cpos.y);
+                                subMax.x = ImMax(subMax.x, cpos.x); subMax.y = ImMax(subMax.y, cpos.y);
+                            }
+                            float subW = (subMax.x > subMin.x) ? (subMax.x - subMin.x) : 0.0f;
+                            float subH = (subMax.y > subMin.y) ? (subMax.y - subMin.y) : 0.0f;
+                            float activateRadius = 0.5f * sqrtf(subW * subW + subH * subH) + 800.0f;
+                            for (const auto& [id, hpos] : homes) {
+                                float dx = hpos.x - spawnPoint.x, dy = hpos.y - spawnPoint.y;
+                                if (dx * dx + dy * dy <= activateRadius * activateRadius)
+                                    activeSubset.push_back(id);
+                            }
+
+                            physicsSim.BeginTransition(homes, sizes, spawnPoint, activeSubset);
+                            physicsActive = true;
+                            physicsCommitPending = true;
+                            physicsNewSizes = std::move(sizes);  // apply to nodeSizes_ on commit
+                            physicsParentId = parentId;
+
+                            // Drop the parent's cached view (replaced by children) and invalidate
+                            // the connection cache so the new topology draws once we commit.
+                            auto it = graphView.nodeViewCache_.find(parentId);
                             if (it != graphView.nodeViewCache_.end()) {
                                 delete it->second;
                                 graphView.nodeViewCache_.erase(it);
                             }
-                            // Note: children will be created fresh when GetNodeView is called for them
                             graphView.connectionCacheValid_ = false;
-
-                            //Trigger re-render
-                            nodesDirty = true;
                             needsRender = true;
                         } else {
                             // Select node (hold Ctrl to add to selection)
@@ -945,12 +997,133 @@ int main(int, char**)
             physicsActive = true;
         }
         if (physicsActive) {
-            physicsSim.Step(1.0f / 60.0f);
+            // One step per frame at an enlarged dt (advances sim-time ~4x faster than wall-clock
+            // for a snappy animation) - NO extra compute vs. a single 1/60 step. Safe because the
+            // home springs are weak, so dt*stiffness stays well within semi-implicit Euler's
+            // stability bound. If overshoot/jitter appears, lower this dt.
+            physicsSim.Step(2.0f / 60.0f);
             needsRender = true;          // keep the frame loop hot while animating
             isInteracting = true;
             if (physicsSim.IsSettled()) {
                 physicsActive = false;
                 printf("PhysicsLayoutSimulation: settled\n");
+
+                // Commit the animated result into the layout so the tiles (which currently show
+                // the pre-transition state) match what the overlay was drawing, then re-bake.
+                if (physicsCommitPending) {
+                    physicsCommitPending = false;
+
+                    // The expanded parent is replaced by its children - remove it from the layout.
+                    if (physicsParentId != -1) {
+                        layoutEngine->nodePositions_.erase(physicsParentId);
+                        layoutEngine->nodeSizes_.erase(physicsParentId);
+                        physicsParentId = -1;
+                    }
+
+                    // Overwrite active node positions with the settled particle positions.
+                    // (Children gained positions; neighbors may have shifted under pressure.)
+                    physicsSim.ReadBackPositions(layoutEngine->nodePositions_);
+
+                    // Children are new to the layout - give them their sizes so GetWorldBounds and
+                    // hit-testing (which do nodeSizes_.at(id)) don't throw.
+                    for (const auto& [id, sz] : physicsNewSizes) {
+                        layoutEngine->nodeSizes_[id] = sz;
+                    }
+                    physicsNewSizes.clear();
+
+                    // World bounds / zoom may have changed as children spread out.
+                    ImRect worldBounds = layoutEngine->GetWorldBounds();
+                    width = (int)worldBounds.GetWidth();
+                    height = (int)worldBounds.GetHeight();
+                    RecalculateMinZoom(minZoom, cameraZoom, nodeEditorSize, width, height);
+
+                    // Mark everything that moved (old + new positions) dirty and re-bake once.
+                    std::vector<ImRect> changedRegions =
+                        layoutEngine->GetChangedRegions(physicsOldPositions, dataModel->GetConnections());
+                    for (const ImRect& region : changedRegions) {
+                        tileCache.MarkDirty(region);
+                    }
+                    // New nodes (children) weren't in the old snapshot; mark their new tiles too.
+                    for (const auto& [id, pos] : layoutEngine->nodePositions_) {
+                        if (!physicsOldPositions.count(id)) {
+                            tileCache.MarkDirty(layoutEngine->GetNodeBounds(id));
+                        }
+                    }
+
+                    graphView.connectionCacheValid_ = false;
+                    nodesDirty = true;
+                    needsRender = true;
+                    physicsOldPositions.clear();
+                }
+
+                // Collapse is TWO-PHASE:
+                //  Phase 1 (children shrunk into the parent): remove the children, re-inject the
+                //    parent as a particle at its FIXED home, then RE-KICK so neighbors spring the
+                //    rest of the way home with the children's pressure now gone. Nothing committed
+                //    to the layout yet.
+                //  Phase 2 (neighbors settled): commit final positions + re-bake.
+                if (physicsCollapsePending && physicsCollapsePhase == 1) {
+                    physicsCollapsePhase = 2;
+
+                    // Hierarchy: node is now collapsed (children inactive in the data model).
+                    layoutEngine->CollapseNode(physicsCollapseParentId);
+
+                    // Remove children from the sim + layout + view cache.
+                    physicsSim.RemoveParticles(physicsCollapseChildIds);
+                    for (int cid : physicsCollapseChildIds) {
+                        layoutEngine->nodePositions_.erase(cid);
+                        layoutEngine->nodeSizes_.erase(cid);
+                        auto it = graphView.nodeViewCache_.find(cid);
+                        if (it != graphView.nodeViewCache_.end()) {
+                            delete it->second;
+                            graphView.nodeViewCache_.erase(it);
+                        }
+                    }
+
+                    // Re-inject the parent as a particle sitting exactly on its fixed home. This is
+                    // what makes a later expand of this same parent treat it as a survivor instead
+                    // of a phantom "newcomer" that teleports to the spawn point.
+                    ImVec2 parentHome = physicsSim.GetFixedHome(physicsCollapseParentId);
+                    ImVec2 parentSize = layoutEngine->GetNodeSize(physicsCollapseParentId);
+                    physicsSim.AddParticleAtHome(physicsCollapseParentId, parentHome, parentSize);
+
+                    // Phase 2: let the neighbors (+ reappeared parent) spring home unobstructed.
+                    // With the children gone, anyone NOT still crowded by another expanded subgraph
+                    // reaches its fixed Sugiyama slot; anyone still near an expanded subgraph settles
+                    // pushed-out (its particles still repel) -> nested-correct, emergently.
+                    std::vector<int> phase2 = physicsCollapseNeighbors;
+                    phase2.push_back(physicsCollapseParentId);
+                    physicsSim.ReKick(phase2);
+                    physicsActive = true;  // re-arm: the outer settle set this false; run phase 2
+                }
+                else if (physicsCollapsePending && physicsCollapsePhase == 2) {
+                    physicsCollapsePending = false;
+                    physicsCollapsePhase = 0;
+
+                    // Commit the fully-settled positions (neighbors + parent now at/near home).
+                    physicsSim.ReadBackPositions(layoutEngine->nodePositions_);
+                    layoutEngine->nodeSizes_[physicsCollapseParentId] =
+                        layoutEngine->GetNodeSize(physicsCollapseParentId);
+
+                    ImRect worldBounds = layoutEngine->GetWorldBounds();
+                    width = (int)worldBounds.GetWidth();
+                    height = (int)worldBounds.GetHeight();
+                    RecalculateMinZoom(minZoom, cameraZoom, nodeEditorSize, width, height);
+
+                    std::vector<ImRect> changedRegions =
+                        layoutEngine->GetChangedRegions(physicsOldPositions, dataModel->GetConnections());
+                    for (const ImRect& region : changedRegions) {
+                        tileCache.MarkDirty(region);
+                    }
+
+                    graphView.connectionCacheValid_ = false;
+                    nodesDirty = true;
+                    needsRender = true;
+                    physicsOldPositions.clear();
+                    physicsCollapseChildIds.clear();
+                    physicsCollapseNeighbors.clear();
+                    physicsCollapseParentId = -1;
+                }
             }
         }
 

@@ -857,6 +857,48 @@ LayoutEngine::LayoutResult LayoutEngine::LayoutNodesInternal(
     return out;
 }
 
+LayoutEngine::LayoutResult LayoutEngine::LayoutSubgraph(const GraphData::DataModel& model,
+                                                        int parentId, ImVec2 origin) {
+    const GraphData::Node* parent = model.GetNode(parentId);
+    if (!parent || parent->childNodeIds.empty()) {
+        return LayoutResult{};  // nothing to lay out
+    }
+
+    // Gather the child nodes.
+    std::vector<const GraphData::Node*> children;
+    children.reserve(parent->childNodeIds.size());
+    std::set<int> childSet(parent->childNodeIds.begin(), parent->childNodeIds.end());
+    for (int cid : parent->childNodeIds) {
+        const GraphData::Node* c = model.GetNode(cid);
+        if (c) children.push_back(c);
+    }
+
+    // Internal edges only: connections whose BOTH endpoints are children of this parent.
+    // (External edges route to the parent's ports and are handled by the full layout / SPH.)
+    std::vector<LayoutEdge> edges;
+    for (const auto& conn : model.GetConnections()) {
+        if (childSet.count(conn.sourceNodeId) && childSet.count(conn.targetNodeId)) {
+            edges.push_back({conn.sourceNodeId, conn.targetNodeId});
+        }
+    }
+
+    // LayoutNodesInternal clears+rebuilds the member dummy containers, which GetEdgeRoutePoints
+    // reads every frame for global edge routing. This subgraph pass would clobber the global
+    // dummies (and no full relayout follows an SPH expand to restore them). We don't need the
+    // subgraph's dummies anyway, so save the global state and restore it after.
+    auto savedDummyNodes   = dummyNodes_;
+    auto savedDummyById    = dummyNodeById_;
+    int  savedNextDummyId  = nextDummyId_;
+
+    LayoutResult result = LayoutNodesInternal(children, edges, origin);
+
+    dummyNodes_    = std::move(savedDummyNodes);
+    dummyNodeById_ = std::move(savedDummyById);
+    nextDummyId_   = savedNextDummyId;
+
+    return result;
+}
+
 void LayoutEngine::ToggleExpand(int nodeId) {
     if (expandedNodes_.count(nodeId)) {
         expandedNodes_.erase(nodeId);

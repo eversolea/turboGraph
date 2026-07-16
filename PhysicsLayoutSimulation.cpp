@@ -1,6 +1,8 @@
 #include "PhysicsLayoutSimulation.h"
 #include <cstdio>
 #include <cmath>
+#include <cstring>
+#include <set>
 #include <fstream>
 #include <sstream>
 
@@ -17,6 +19,7 @@
 PhysicsLayoutSimulation::~PhysicsLayoutSimulation() {
     if (particleBuffer_) glDeleteBuffers(1, &particleBuffer_);
     if (activeBuffer_)   glDeleteBuffers(1, &activeBuffer_);
+    if (settleBuffer_)   glDeleteBuffers(1, &settleBuffer_);
     if (densityProgram_) glDeleteProgram(densityProgram_);
     if (forceProgram_)   glDeleteProgram(forceProgram_);
 }
@@ -73,6 +76,9 @@ bool PhysicsLayoutSimulation::Initialize() {
 
     glGenBuffers(1, &particleBuffer_);
     glGenBuffers(1, &activeBuffer_);
+    glGenBuffers(1, &settleBuffer_);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, settleBuffer_);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(uint32_t), nullptr, GL_DYNAMIC_DRAW);
 
     isSupported_ = true;
     printf("PhysicsLayoutSimulation: initialized\n");
@@ -91,6 +97,7 @@ void PhysicsLayoutSimulation::SeedFromLayout(const std::map<int, ImVec2>& nodePo
     slotById_.clear();
     idBySlot_.clear();
     idBySlot_.reserve(nodePositions.size());
+    fixedHomes_.clear();
 
     std::vector<Particle> particles;
     particles.reserve(nodePositions.size());
@@ -102,6 +109,7 @@ void PhysicsLayoutSimulation::SeedFromLayout(const std::map<int, ImVec2>& nodePo
         int slot = (int)particles.size();
         slotById_[id] = slot;
         idBySlot_.push_back(id);
+        fixedHomes_[id] = pos;  // original Sugiyama slot = the fixed home, captured once
 
         ImVec2 size(150.0f, 50.0f);
         auto sit = nodeSizes.find(id);
@@ -112,10 +120,10 @@ void PhysicsLayoutSimulation::SeedFromLayout(const std::map<int, ImVec2>& nodePo
         p.vel      = ImVec2(0.0f, 0.0f);
         p.home     = pos;
         p.halfSize = ImVec2(size.x * 0.5f, size.y * 0.5f);
-        p.density  = 0.0f;
-        p.pressure = 0.0f;
-        p.flags    = PARTICLE_ACTIVE;
-        p._pad     = 0.0f;
+        p.density   = 0.0f;
+        p.pressure  = 0.0f;
+        p.flags     = PARTICLE_ACTIVE;
+        p.homeScale = 1.0f;   // baseline; BeginTransition overrides per role
         particles.push_back(p);
     }
 
@@ -175,6 +183,225 @@ void PhysicsLayoutSimulation::SetActiveSubset(const std::vector<int>& nodeIds) {
     UploadActive(slots);
 }
 
+void PhysicsLayoutSimulation::BeginTransition(const std::map<int, ImVec2>& homes,
+                                              const std::map<int, ImVec2>& sizes,
+                                              ImVec2 spawnPoint,
+                                              const std::vector<int>& activeSubset) {
+    if (!isSupported_) return;
+
+    // Snapshot the CURRENT particle state so surviving nodes keep their live position/velocity
+    // (animate from where they are, not a snap). Newcomers won't be found here.
+    std::vector<Particle> old(particleCount_);
+    if (particleCount_ > 0) {
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, particleBuffer_);
+        glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
+                           particleCount_ * sizeof(Particle), old.data());
+    }
+    std::map<int, int> oldSlotById = slotById_;  // id -> old slot (before we rebuild)
+
+    // Rebuild the dense slot map for the NEW node set (== keys of `homes`, minus dummies).
+    slotById_.clear();
+    idBySlot_.clear();
+    idBySlot_.reserve(homes.size());
+
+    std::vector<Particle> particles;
+    particles.reserve(homes.size());
+
+    for (const auto& [id, home] : homes) {
+        if (id < 0) continue;  // dummy waypoint, not a physical particle
+
+        int slot = (int)particles.size();
+        slotById_[id] = slot;
+        idBySlot_.push_back(id);
+
+        ImVec2 size(150.0f, 50.0f);
+        auto sit = sizes.find(id);
+        if (sit != sizes.end()) size = sit->second;
+
+        Particle p{};
+        p.halfSize = ImVec2(size.x * 0.5f, size.y * 0.5f);
+        p.density  = 0.0f;
+        p.pressure = 0.0f;
+        p.flags    = PARTICLE_ACTIVE;
+
+        auto oit = oldSlotById.find(id);
+        if (oit != oldSlotById.end() && oit->second < (int)old.size()) {
+            // Surviving node: keep current position + velocity AND its ORIGINAL fixed home.
+            // Neighbors are NOT retargeted - they're displaced only by emergent SPH pressure and
+            // spring back to their fixed slot. This is what keeps nested expand/collapse correct.
+            p.pos       = old[oit->second].pos;
+            p.vel       = old[oit->second].vel;
+            p.home      = old[oit->second].home;
+            p.homeScale = neighborHomeScale_;  // loose: yield to pressure
+        } else {
+            // Newcomer (freshly-expanded child): its home is the caller-provided mini-Sugiyama
+            // slot, and it spawns AT the parent's collapsed slot with a small deterministic
+            // jitter so particles don't stack exactly (the SPH pressure gradient needs a
+            // direction to push them apart toward their homes).
+            p.home      = home;
+            p.homeScale = childHomeScale_;  // firm: converge decisively to the subgraph slot
+            fixedHomes_[id] = home;         // child's mini-Sugiyama slot is its fixed home
+            uint32_t h = (uint32_t)(slot + 1) * 2654435761u;   // Knuth multiplicative hash
+            float ang = (float)(h & 0xFFFF) / 65535.0f * 6.2831853f;
+            const float jitter = 2.0f;  // px; tiny, just to break the symmetry
+            p.pos = ImVec2(spawnPoint.x + cosf(ang) * jitter,
+                           spawnPoint.y + sinf(ang) * jitter);
+            p.vel = ImVec2(0.0f, 0.0f);
+        }
+
+        particles.push_back(p);
+    }
+
+    particleCount_ = (int)particles.size();
+
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, particleBuffer_);
+    size_t needed = particles.size() * sizeof(Particle);
+    if (particles.size() > particleCapacity_) {
+        particleCapacity_ = particles.size();
+        glBufferData(GL_SHADER_STORAGE_BUFFER, needed, particles.data(), GL_DYNAMIC_DRAW);
+    } else {
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, needed, particles.data());
+    }
+
+    SetActiveSubset(activeSubset);
+    Kick();
+    printf("PhysicsLayoutSimulation: transition begun (%d particles, %d active, spawn=%.0f,%.0f)\n",
+           particleCount_, activeCount_, spawnPoint.x, spawnPoint.y);
+}
+
+void PhysicsLayoutSimulation::BeginCollapse(const std::vector<int>& collapsedIds,
+                                            ImVec2 centroid,
+                                            const std::vector<int>& activeSubset) {
+    if (!isSupported_ || particleCount_ == 0) return;
+
+    std::vector<Particle> particles(particleCount_);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, particleBuffer_);
+    glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
+                       particleCount_ * sizeof(Particle), particles.data());
+
+    std::set<int> collapsing(collapsedIds.begin(), collapsedIds.end());
+
+    for (int slot = 0; slot < particleCount_; slot++) {
+        int id = (slot < (int)idBySlot_.size()) ? idBySlot_[slot] : -1;
+        if (collapsing.count(id)) {
+            // Child being collapsed: retarget its home to the parent centroid and pull firmly, so
+            // it rushes inward and piles up at the point. Removed once the sim settles.
+            particles[slot].home      = centroid;
+            particles[slot].homeScale = collapseHomeScale_;
+        } else {
+            // Everyone else (neighbors): re-enable a gentle home spring so they flow BACK toward
+            // their fixed slots as the children's pressure fades, filling the vacated space.
+            // (Their home is unchanged - still the fixed slot stored since seed/expand.)
+            particles[slot].homeScale = neighborReturnScale_;
+        }
+    }
+
+    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
+                    particleCount_ * sizeof(Particle), particles.data());
+
+    SetActiveSubset(activeSubset);
+    Kick();
+    printf("PhysicsLayoutSimulation: collapse begun (%zu collapsing, %d active, centroid=%.0f,%.0f)\n",
+           collapsedIds.size(), activeCount_, centroid.x, centroid.y);
+}
+
+void PhysicsLayoutSimulation::RemoveParticles(const std::vector<int>& nodeIds) {
+    if (!isSupported_ || particleCount_ == 0) return;
+
+    std::set<int> remove(nodeIds.begin(), nodeIds.end());
+
+    std::vector<Particle> old(particleCount_);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, particleBuffer_);
+    glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
+                       particleCount_ * sizeof(Particle), old.data());
+
+    // Compact: keep every particle whose id is not being removed, rebuilding the dense slot map.
+    std::vector<Particle> kept;
+    kept.reserve(old.size());
+    std::map<int, int> newSlotById;
+    std::vector<int>   newIdBySlot;
+    for (int slot = 0; slot < particleCount_; slot++) {
+        int id = (slot < (int)idBySlot_.size()) ? idBySlot_[slot] : -1;
+        if (remove.count(id)) continue;
+        newSlotById[id] = (int)kept.size();
+        newIdBySlot.push_back(id);
+        kept.push_back(old[slot]);
+    }
+
+    slotById_   = std::move(newSlotById);
+    idBySlot_   = std::move(newIdBySlot);
+    particleCount_ = (int)kept.size();
+
+    // Removed children no longer have a fixed home (recomputed fresh if re-expanded).
+    for (int id : remove) fixedHomes_.erase(id);
+
+    if (particleCount_ > 0) {
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, particleBuffer_);
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
+                        particleCount_ * sizeof(Particle), kept.data());
+    }
+}
+
+void PhysicsLayoutSimulation::AddParticleAtHome(int nodeId, ImVec2 home, ImVec2 size) {
+    if (!isSupported_ || nodeId < 0) return;
+    if (slotById_.count(nodeId)) {           // already present -> just refresh its home
+        fixedHomes_[nodeId] = home;
+        return;
+    }
+
+    Particle p{};
+    p.pos       = home;
+    p.vel       = ImVec2(0.0f, 0.0f);
+    p.home      = home;
+    p.halfSize  = ImVec2(size.x * 0.5f, size.y * 0.5f);
+    p.density   = 0.0f;
+    p.pressure  = 0.0f;
+    p.flags     = PARTICLE_ACTIVE;
+    p.homeScale = 1.0f;
+
+    int slot = particleCount_;
+    slotById_[nodeId] = slot;
+    idBySlot_.push_back(nodeId);
+    fixedHomes_[nodeId] = home;
+    particleCount_ = slot + 1;
+
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, particleBuffer_);
+    if ((size_t)particleCount_ > particleCapacity_) {
+        // Grow: reupload the whole buffer (rare; only when exceeding prior capacity).
+        std::vector<Particle> all(particleCount_ - 1);
+        if (particleCount_ - 1 > 0) {
+            glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
+                               (particleCount_ - 1) * sizeof(Particle), all.data());
+        }
+        all.push_back(p);
+        particleCapacity_ = particleCount_;
+        glBufferData(GL_SHADER_STORAGE_BUFFER, particleCount_ * sizeof(Particle),
+                     all.data(), GL_DYNAMIC_DRAW);
+    } else {
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, slot * sizeof(Particle), sizeof(Particle), &p);
+    }
+}
+
+ImVec2 PhysicsLayoutSimulation::GetFixedHome(int nodeId) const {
+    auto it = fixedHomes_.find(nodeId);
+    return (it != fixedHomes_.end()) ? it->second : ImVec2(0.0f, 0.0f);
+}
+
+void PhysicsLayoutSimulation::ReadBackPositions(std::map<int, ImVec2>& outPositions) const {
+    if (!isSupported_ || particleCount_ == 0) return;
+
+    std::vector<Particle> particles(particleCount_);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, particleBuffer_);
+    glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
+                       particleCount_ * sizeof(Particle), particles.data());
+
+    for (int slot = 0; slot < particleCount_; slot++) {
+        if (slot < (int)idBySlot_.size()) {
+            outPositions[idBySlot_[slot]] = particles[slot].pos;
+        }
+    }
+}
+
 void PhysicsLayoutSimulation::UploadActive(const std::vector<uint32_t>& slots) {
     activeCount_ = (int)slots.size();
     if (activeCount_ == 0) return;
@@ -194,9 +421,15 @@ void PhysicsLayoutSimulation::Step(float dt) {
 
     GLuint groups = ((GLuint)activeCount_ + 255) / 256;
 
-    // Both passes read/write the same two SSBOs.
+    // Both passes read/write the same SSBOs (particles @0, active list @1, settle scratch @2).
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, particleBuffer_);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, activeBuffer_);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, settleBuffer_);
+
+    // Reset the max-displacement accumulator to 0 before this step's force pass writes it.
+    uint32_t zero = 0u;
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, settleBuffer_);
+    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(uint32_t), &zero);
 
     // Pass 1: density + pressure. Must complete globally before forces read densities.
     glUseProgram(densityProgram_);
@@ -221,9 +454,26 @@ void PhysicsLayoutSimulation::Step(float dt) {
     glDispatchCompute(groups, 1, 1);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
-    // Settle detection (still a fixed frame budget). Replaced by a GPU max-displacement
-    // reduction in a later step now that settle time is data-dependent.
-    if (++framesSinceKick_ > 240) settled_ = true;
+    // Settle detection: read back this step's max per-step displacement (one uint) and freeze
+    // once the sim has been quiet (max move < settleEpsilon_) for enough consecutive frames.
+    // A hard frame cap guarantees termination even if it never fully quiesces.
+    framesSinceKick_++;
+    uint32_t maxBits = 0u;
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, settleBuffer_);
+    glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(uint32_t), &maxBits);
+    float maxDisp;
+    memcpy(&maxDisp, &maxBits, sizeof(float));
+
+    if (maxDisp < settleEpsilon_) {
+        if (++quietFrames_ >= settleQuietNeeded_) settled_ = true;
+    } else {
+        quietFrames_ = 0;
+    }
+    if (framesSinceKick_ >= settleMaxFrames_) {
+        settled_ = true;  // safety cap
+        printf("PhysicsLayoutSimulation: settle hit frame cap (%d) at maxDisp=%.2f\n",
+               settleMaxFrames_, maxDisp);
+    }
 }
 
 ImVec2 PhysicsLayoutSimulation::GetParticlePosition(int nodeId) const {

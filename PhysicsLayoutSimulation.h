@@ -27,7 +27,7 @@ struct Particle {
     float  density;  // 32: SPH density (scratch, written each step)
     float  pressure; // 36: SPH pressure (scratch)
     uint32_t flags;  // 40: bit0 = active, bit1 = anchored (position locked)
-    float  _pad;     // 44: pad to 48 bytes (multiple of 16)
+    float  homeScale;// 44: per-particle home-spring multiplier (firm for children, loose for neighbors)
 };
 
 // flags bits
@@ -58,7 +58,7 @@ public:
     bool IsSettled() const { return settled_; }
 
     // Force the sim awake (e.g. after an expand/collapse changes the particle set).
-    void Kick() { settled_ = false; framesSinceKick_ = 0; }
+    void Kick() { settled_ = false; framesSinceKick_ = 0; quietFrames_ = 0; }
 
     // DEBUG: shove every particle off its home by a pseudo-random impulse, then wake the sim.
     // Marks ALL particles active (so every one feels SPH forces) and kicks.
@@ -70,6 +70,55 @@ public:
     // Pass node ids; ids not in the current seed are ignored.
     void SetActiveSubset(const std::vector<int>& nodeIds);
 
+    // Begin an expand/collapse animation. Rebuilds the particle set to exactly `homes`:
+    //   - a node that already existed keeps its CURRENT position + velocity (so it animates
+    //     from where it visually is, not a snap);
+    //   - a newly-appearing node (in `homes` but not the current set, e.g. a freshly-expanded
+    //     child) spawns at `spawnPoint` + a tiny deterministic jitter, so it flies out from the
+    //     parent's collapsed slot and the SPH pressure gradient has a direction.
+    // `homes` are the FIXED targets each node springs toward (neighbors keep their original
+    // slots; children get their mini-Sugiyama slots). `activeSubset` is the only set that moves.
+    // Kicks the sim awake.
+    void BeginTransition(const std::map<int, ImVec2>& homes,
+                         const std::map<int, ImVec2>& sizes,
+                         ImVec2 spawnPoint,
+                         const std::vector<int>& activeSubset);
+
+    // Begin a COLLAPSE animation (reverse of expand). The children of `collapsedIds` rush inward
+    // to `centroid` (firm spring) and are removed once settled; meanwhile their SPH pressure fades
+    // so neighbors flow BACK toward their fixed homes to fill the vacated space. Neighbors get a
+    // (gentle) home spring re-enabled here - it was zero during expand. Nested-correct: any node
+    // still crowded by an OUTER expanded subgraph's particles settles pushed-out, not fully home,
+    // because those particles still exist and still repel.
+    //   collapsedIds : the child node ids that will shrink into the parent and disappear.
+    //   centroid     : where the children converge (the reappearing parent's slot center).
+    //   activeSubset : the perturbed set that integrates (children + nearby neighbors).
+    // Children are NOT removed here (they animate first); the caller removes them on settle.
+    void BeginCollapse(const std::vector<int>& collapsedIds,
+                       ImVec2 centroid,
+                       const std::vector<int>& activeSubset);
+
+    // Remove a set of node ids from the particle set (called on collapse settle, after the
+    // children have visually shrunk into the parent). Rebuilds the dense slot map.
+    void RemoveParticles(const std::vector<int>& nodeIds);
+
+    // Re-inject a single node as a particle sitting exactly on `home` (used to bring a collapsed
+    // parent back into the sim so the NEXT expand sees it as a survivor, not a phantom newcomer).
+    void AddParticleAtHome(int nodeId, ImVec2 home, ImVec2 size);
+
+    // Each node's ORIGINAL fixed Sugiyama slot (all-collapsed layout), captured at seed time and
+    // never overwritten by physics. The persistent source of truth for where a node springs back
+    // to. Returns (0,0) if unknown.
+    ImVec2 GetFixedHome(int nodeId) const;
+
+    // Wake the sim for a second settle pass (e.g. collapse phase 2: after children are removed,
+    // let neighbors spring the rest of the way to their fixed homes). Marks the given subset active.
+    void ReKick(const std::vector<int>& activeSubset) { SetActiveSubset(activeSubset); Kick(); }
+
+    // Active-subset index buffer + size, for the renderer to overlay ONLY the moving nodes.
+    GLuint GetActiveBuffer() const { return activeBuffer_; }
+    int    GetActiveCount() const { return activeCount_; }
+
     // The SSBO holding Particle[] — bound by the renderer to read live positions.
     GLuint GetParticleBuffer() const { return particleBuffer_; }
     int    GetParticleCount() const { return particleCount_; }
@@ -80,6 +129,10 @@ public:
     // Read one particle's position back to CPU (for hit-testing / debugging). Slow; avoid per-frame bulk use.
     ImVec2 GetParticlePosition(int nodeId) const;
 
+    // Bulk readback of all live particle positions into nodeId -> pos. Used once on settle to
+    // commit the animated result into the layout (tiles + hit-test). Slow (GPU->CPU); not per-frame.
+    void ReadBackPositions(std::map<int, ImVec2>& outPositions) const;
+
 private:
     GLuint CompileComputeFromFile(const char* path);
     void   UploadActive(const std::vector<uint32_t>& slots);
@@ -87,10 +140,12 @@ private:
     bool     isSupported_ = false;
     bool     settled_     = true;
     int      framesSinceKick_ = 0;
+    int      quietFrames_     = 0;  // consecutive steps with max displacement < settleEpsilon_
 
     // GPU resources
     GLuint particleBuffer_    = 0;  // SSBO binding 0: Particle[]
     GLuint activeBuffer_      = 0;  // SSBO binding 1: uint[] indices of the perturbed subset
+    GLuint settleBuffer_      = 0;  // SSBO binding 2: single uint, max per-step displacement (float bits)
     GLuint densityProgram_    = 0;  // compute pass 1: density + pressure
     GLuint forceProgram_      = 0;  // compute pass 2: forces + integrate
     size_t particleCapacity_  = 0;  // allocated slots
@@ -102,16 +157,36 @@ private:
     std::map<int, int> slotById_;
     std::vector<int>   idBySlot_;
 
+    // Persistent original Sugiyama slot per node id (all-collapsed layout). Source of truth for
+    // home springs; captured at seed, augmented when children spawn, never overwritten by physics.
+    std::map<int, ImVec2> fixedHomes_;
+
     // Tunables. Kernels are dimensionless (q = r/h) so magnitude lives in these constants.
     // Scaled for node-world-space (pixels; node ~150x50). Tune live once running.
-    float homeStiffnessX_  = 8.0f;    // stiff X preserves Sugiyama layers
-    float homeStiffnessY_  = 2.0f;    // loose Y lets nodes shove vertically
-    float damping_         = 0.90f;   // per-step velocity damping
-    float settleEpsilon_   = 0.25f;   // max displacement/step below which we freeze
-    float smoothingRadius_ = 250.0f;  // h: neighbor influence radius (~1.5x node width)
+    // Home springs must be WEAK enough that SPH pressure can push a neighbor a real distance
+    // (hundreds of px) before the spring pulls it back - otherwise neighbors barely leave home
+    // and the subgraph can't open space. X kept stiffer than Y so Sugiyama layer ordering is
+    // preserved while nodes make room mostly by spreading vertically.
+    float homeStiffnessX_  = 1.0f;    // stiff-ish X preserves Sugiyama layer order
+    float homeStiffnessY_  = 0.25f;   // loose Y lets nodes shove vertically to make room
+    // Per-particle home-spring multipliers (applied on top of the anisotropic base above):
+    float childHomeScale_    = 2.5f;  // firm: children converge decisively to their subgraph slots
+    float collapseHomeScale_ = 3.0f;  // firm: children rush inward to the parent centroid on collapse
+    float neighborReturnScale_ = 0.6f;// gentle: neighbors flow back toward home to fill vacated space
+    // Neighbors have NO home spring during expand: they're shoved aside by SPH pressure and stay
+    // put (SPH force is zero beyond the smoothing radius, so damping coasts them to a stop). A
+    // nonzero spring would tug them back as pressure fades -> the distracting "yank". Their fixed
+    // home is still stored for the collapse animation, which will re-enable the spring to pull
+    // them back in.
+    float neighborHomeScale_ = 0.0f;  // no spring on expand -> no yank, just make space
+    float damping_         = 0.90f;   // per-step velocity damping (higher = calmer, less bounce)
+    float settleEpsilon_   = 0.5f;    // px: per-step max displacement below which a frame is "quiet"
+    int   settleQuietNeeded_ = 15;    // consecutive quiet frames required before we freeze
+    int   settleMaxFrames_   = 6000;  // hard safety cap on sim steps (with substepping, ~12s wall)
+    float smoothingRadius_ = 600.0f;  // h: neighbor influence radius (~3-4 node widths)
     float particleMass_    = 1.0f;    // SPH mass
-    float gasConstant_     = 40.0f;   // pressure stiffness (repulsion strength)
-    float restDensity_     = 3.0f;    // target density; pressure kicks in above this
+    float gasConstant_     = 120.0f;  // pressure stiffness (repulsion strength)
+    float restDensity_     = 1.0f;    // low target -> nodes keep repelling until well spread out
     float viscosity_       = 6.0f;    // velocity smoothing
     float maxSpeed_        = 4000.0f; // velocity clamp (px/sec) for stability
 };

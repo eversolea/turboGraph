@@ -19,11 +19,14 @@ struct Particle {
     float density;
     float pressure;
     uint flags;
-    float _pad;
+    float homeScale;   // per-particle home-spring multiplier
 };
 
 layout(std430, binding = 0) buffer ParticleBuffer { Particle particles[]; };
 layout(std430, binding = 1) buffer ActiveBuffer   { uint activeIdx[];    };
+// Single-uint scratch for settle detection: max per-step displacement across active particles,
+// stored as float bits (monotonic for non-negative floats, so atomicMax on the bits works).
+layout(std430, binding = 2) buffer SettleBuffer   { uint maxDispBits;     };
 
 uniform uint  numActive;
 uniform float dt;
@@ -92,8 +95,10 @@ void main() {
         return;
     }
 
-    // Anisotropic home spring: F = -k * (pos - home), stiff X / loose Y.
-    vec2 fHome = -homeStiffness * (p.pos - p.home);
+    // Anisotropic home spring: F = -k * (pos - home), stiff X / loose Y, scaled per-particle.
+    // homeScale is firm for freshly-spawned children (fast, decisive convergence to their slots)
+    // and loose for displaced neighbors (they yield to pressure instead of snapping back).
+    vec2 fHome = -homeStiffness * p.homeScale * (p.pos - p.home);
 
     float invDensity = 1.0 / max(p.density, 0.0001);
     vec2 accel = (fPressure + fViscosity) * invDensity + fHome;
@@ -105,7 +110,13 @@ void main() {
     float speed = length(p.vel);
     if (speed > maxSpeed) p.vel *= maxSpeed / speed;
 
-    p.pos += p.vel * dt;
+    vec2 step = p.vel * dt;
+    p.pos += step;
 
     particles[i] = p;
+
+    // Settle detection: record the largest per-step move across all active particles.
+    // floatBitsToUint is monotonic for values >= 0, so atomicMax on the bit pattern gives
+    // the true max displacement. The CPU reads this back and freezes once it stays tiny.
+    atomicMax(maxDispBits, floatBitsToUint(length(step)));
 }

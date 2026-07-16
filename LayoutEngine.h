@@ -101,6 +101,13 @@ public:
         std::map<int, ImVec2> sizes;
     };
 
+    // Lay out ONLY the children of `parentId` (a mini-Sugiyama on the subgraph), placed at
+    // `origin`. Uses just the internal edges among the children; does NOT touch nodePositions_
+    // or the global layout. Used by the SPH expand animation to get the children's target
+    // shape (their fixed homes) without a full relayout. Returns positions/sizes for children
+    // (+ any dummy waypoints among them).
+    LayoutResult LayoutSubgraph(const GraphData::DataModel& model, int parentId, ImVec2 origin);
+
 private:
     // Shared Sugiyama coordinate assignment (Phases 1-4) used by both full-graph layout
     // and per-subgraph expand layout. Builds its own adjacency from nodes + edges, runs the
