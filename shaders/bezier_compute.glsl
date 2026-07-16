@@ -6,9 +6,11 @@
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
 // Input: Edge data (polyline control points for Catmull-Rom)
+#define MAX_EDGE_POINTS 32
+
 struct EdgeData {
-    vec2 controlPoints[8]; // Polyline: [port, node, ...dummies..., node, port]
-    uint numPoints;        // Number of valid control points (2 to 8)
+    vec2 controlPoints[MAX_EDGE_POINTS]; // Polyline: [port, node, ...dummies..., node, port]
+    uint numPoints;        // Number of valid control points (2 to MAX_EDGE_POINTS)
     uint color;            // ABGR packed color
     float thickness;
     float padding[3];
@@ -82,17 +84,33 @@ void main() {
 
     EdgeData edge = edges[edgeIdx];
 
-    // Handle degenerate case (less than 2 points shouldn't happen due to CPU validation)
-    if (edge.numPoints < 2) return;
-
     const int SEGMENTS = 16;  // Points per spline segment
+
+    // Degenerate/culled edge (edge_build_compute sets numPoints=0 when an edge is culled).
+    // We MUST NOT early-return: the CPU reserved this edge's vertex span (from its pre-cull
+    // point count) and glDrawArrays draws the whole span. The vertex buffer is persistent, so
+    // leaving the span untouched would draw STALE triangles from a previous frame -> ghost/
+    // leftover edges after expand/collapse or panning. Collapse the whole reserved span to a
+    // degenerate point (zero-area triangles) so nothing is rasterized.
+    if (edge.numPoints < 2) {
+        // vertexOffsets has numEdges+1 entries; the trailing sentinel = totalVertices, so
+        // [offset[edgeIdx], offset[edgeIdx+1]) bounds this edge's reserved span for EVERY edge
+        // (including the last). Zero it to degenerate points so nothing rasterizes.
+        uint base    = vertexOffsets[edgeIdx];
+        uint spanEnd = vertexOffsets[edgeIdx + 1u];
+        for (uint v = base; v < spanEnd; v++) {
+            vertices[v].pos = vec2(0.0);
+            vertices[v].color = 0u;  // fully transparent
+        }
+        return;
+    }
 
     // Total output points: (numPoints - 1) segments * 16 points each + 1 final point
     int totalSegments = int(edge.numPoints) - 1;
     int totalPoints = totalSegments * SEGMENTS + 1;
 
     // Generate smooth curve through all control points using Catmull-Rom
-    vec2 points[129];  // Max: 8 control points = 7 segments * 16 + 1 = 113 points
+    vec2 points[512];  // Max: 32 control points = 31 segments * 16 + 1 = 497 points
     int pointIdx = 0;
 
     for (int seg = 0; seg < totalSegments; seg++) {

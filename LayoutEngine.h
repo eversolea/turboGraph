@@ -90,4 +90,23 @@ public:
     // Configuration (for grid layout)
     void SetGridParameters(float nodeW, float nodeH, float hSpacing, float vSpacing);
     void SetNodesPerRow(int perRow) { nodesPerRow_ = perRow; }
+
+    // A directed edge between two active node ids (after any substitution the caller did).
+    struct LayoutEdge { int src; int dst; };
+
+    // Result of a Sugiyama layout pass: node id -> position / size. Dummy nodes created for
+    // long edges appear under their negative ids.
+    struct LayoutResult {
+        std::map<int, ImVec2> positions;
+        std::map<int, ImVec2> sizes;
+    };
+
+private:
+    // Shared Sugiyama coordinate assignment (Phases 1-4) used by both full-graph layout
+    // and per-subgraph expand layout. Builds its own adjacency from nodes + edges, runs the
+    // algorithm, and returns positions/sizes offset by `origin`.
+    LayoutResult LayoutNodesInternal(
+        const std::vector<const GraphData::Node*>& nodes,
+        const std::vector<LayoutEdge>& edges,
+        ImVec2 origin);
 };

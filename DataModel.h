@@ -97,6 +97,7 @@ public:
     void CreateTestHierarchy();
     void CreateLargeTestHierarchy();
     void CreateLargeWideTestHierarchy();  // Wide graph with many nodes per layer
+    void CreateLongEdgeTest();            // Minimal: long skip edge to test polyline subsampling
 
     // Port mapping helpers (for connection substitution)
     const Node* FindChildProvidingOutputPort(int parentId, int parentPortIdx) const;

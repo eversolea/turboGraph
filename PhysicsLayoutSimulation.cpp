@@ -15,8 +15,10 @@
 #endif
 
 PhysicsLayoutSimulation::~PhysicsLayoutSimulation() {
-    if (particleBuffer_)   glDeleteBuffers(1, &particleBuffer_);
-    if (integrateProgram_) glDeleteProgram(integrateProgram_);
+    if (particleBuffer_) glDeleteBuffers(1, &particleBuffer_);
+    if (activeBuffer_)   glDeleteBuffers(1, &activeBuffer_);
+    if (densityProgram_) glDeleteProgram(densityProgram_);
+    if (forceProgram_)   glDeleteProgram(forceProgram_);
 }
 
 GLuint PhysicsLayoutSimulation::CompileComputeFromFile(const char* path) {
@@ -64,10 +66,13 @@ bool PhysicsLayoutSimulation::Initialize() {
         return false;
     }
 
-    integrateProgram_ = CompileComputeFromFile("shaders/sph_integrate.glsl");
-    if (!integrateProgram_) return false;
+    densityProgram_ = CompileComputeFromFile("shaders/sph_density.glsl");
+    if (!densityProgram_) return false;
+    forceProgram_ = CompileComputeFromFile("shaders/sph_force.glsl");
+    if (!forceProgram_) return false;
 
     glGenBuffers(1, &particleBuffer_);
+    glGenBuffers(1, &activeBuffer_);
 
     isSupported_ = true;
     printf("PhysicsLayoutSimulation: initialized\n");
@@ -148,27 +153,76 @@ void PhysicsLayoutSimulation::NudgeAll(float strength) {
 
     glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
                     particleCount_ * sizeof(Particle), particles.data());
+
+    // Debug case: everyone participates.
+    std::vector<uint32_t> all(particleCount_);
+    for (int i = 0; i < particleCount_; i++) all[i] = (uint32_t)i;
+    UploadActive(all);
+
     Kick();
     printf("PhysicsLayoutSimulation: nudged %d particles (strength=%.1f)\n", particleCount_, strength);
 }
 
+void PhysicsLayoutSimulation::SetActiveSubset(const std::vector<int>& nodeIds) {
+    if (!isSupported_) return;
+
+    std::vector<uint32_t> slots;
+    slots.reserve(nodeIds.size());
+    for (int id : nodeIds) {
+        int slot = GetParticleSlot(id);
+        if (slot >= 0) slots.push_back((uint32_t)slot);
+    }
+    UploadActive(slots);
+}
+
+void PhysicsLayoutSimulation::UploadActive(const std::vector<uint32_t>& slots) {
+    activeCount_ = (int)slots.size();
+    if (activeCount_ == 0) return;
+
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, activeBuffer_);
+    size_t needed = slots.size() * sizeof(uint32_t);
+    if (slots.size() > activeCapacity_) {
+        activeCapacity_ = slots.size();
+        glBufferData(GL_SHADER_STORAGE_BUFFER, needed, slots.data(), GL_DYNAMIC_DRAW);
+    } else {
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, needed, slots.data());
+    }
+}
+
 void PhysicsLayoutSimulation::Step(float dt) {
-    if (!isSupported_ || settled_ || particleCount_ == 0) return;
+    if (!isSupported_ || settled_ || activeCount_ == 0) return;
 
-    glUseProgram(integrateProgram_);
+    GLuint groups = ((GLuint)activeCount_ + 255) / 256;
+
+    // Both passes read/write the same two SSBOs.
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, particleBuffer_);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, activeBuffer_);
 
-    glUniform1ui(glGetUniformLocation(integrateProgram_, "numParticles"), (GLuint)particleCount_);
-    glUniform1f (glGetUniformLocation(integrateProgram_, "dt"), dt);
-    glUniform2f (glGetUniformLocation(integrateProgram_, "homeStiffness"), homeStiffnessX_, homeStiffnessY_);
-    glUniform1f (glGetUniformLocation(integrateProgram_, "damping"), damping_);
-
-    GLuint groups = ((GLuint)particleCount_ + 255) / 256;
+    // Pass 1: density + pressure. Must complete globally before forces read densities.
+    glUseProgram(densityProgram_);
+    glUniform1ui(glGetUniformLocation(densityProgram_, "numActive"),       (GLuint)activeCount_);
+    glUniform1f (glGetUniformLocation(densityProgram_, "smoothingRadius"), smoothingRadius_);
+    glUniform1f (glGetUniformLocation(densityProgram_, "particleMass"),    particleMass_);
+    glUniform1f (glGetUniformLocation(densityProgram_, "gasConstant"),     gasConstant_);
+    glUniform1f (glGetUniformLocation(densityProgram_, "restDensity"),     restDensity_);
     glDispatchCompute(groups, 1, 1);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
-    // Settle detection (skeleton): fixed frame budget. Replaced by a GPU max-displacement
-    // reduction once neighbor forces make settle time data-dependent.
+    // Pass 2: pressure + viscosity + home spring, then integrate.
+    glUseProgram(forceProgram_);
+    glUniform1ui(glGetUniformLocation(forceProgram_, "numActive"),       (GLuint)activeCount_);
+    glUniform1f (glGetUniformLocation(forceProgram_, "dt"),              dt);
+    glUniform1f (glGetUniformLocation(forceProgram_, "smoothingRadius"), smoothingRadius_);
+    glUniform1f (glGetUniformLocation(forceProgram_, "particleMass"),    particleMass_);
+    glUniform1f (glGetUniformLocation(forceProgram_, "viscosity"),       viscosity_);
+    glUniform2f (glGetUniformLocation(forceProgram_, "homeStiffness"),   homeStiffnessX_, homeStiffnessY_);
+    glUniform1f (glGetUniformLocation(forceProgram_, "damping"),         damping_);
+    glUniform1f (glGetUniformLocation(forceProgram_, "maxSpeed"),        maxSpeed_);
+    glDispatchCompute(groups, 1, 1);
+    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+
+    // Settle detection (still a fixed frame budget). Replaced by a GPU max-displacement
+    // reduction in a later step now that settle time is data-dependent.
     if (++framesSinceKick_ > 240) settled_ = true;
 }
 

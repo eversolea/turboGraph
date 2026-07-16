@@ -13,6 +13,7 @@
 
 #include "GLFunctions.h"  // SDL_opengl.h + GL function pointers
 #include <imgui.h>        // ImVec2
+#include <cstdint>
 #include <map>
 #include <vector>
 
@@ -60,8 +61,14 @@ public:
     void Kick() { settled_ = false; framesSinceKick_ = 0; }
 
     // DEBUG: shove every particle off its home by a pseudo-random impulse, then wake the sim.
-    // Used to prove GPU motion + settle end-to-end before real SPH forces exist.
+    // Marks ALL particles active (so every one feels SPH forces) and kicks.
     void NudgeAll(float strength);
+
+    // Define the perturbed subset the sim actually integrates. Only these particles feel
+    // SPH forces and move; everyone else stays pinned at home. This is the O(M^2) lever:
+    // expand/collapse populates it with just the disturbed neighborhood, not all N nodes.
+    // Pass node ids; ids not in the current seed are ignored.
+    void SetActiveSubset(const std::vector<int>& nodeIds);
 
     // The SSBO holding Particle[] — bound by the renderer to read live positions.
     GLuint GetParticleBuffer() const { return particleBuffer_; }
@@ -75,24 +82,36 @@ public:
 
 private:
     GLuint CompileComputeFromFile(const char* path);
+    void   UploadActive(const std::vector<uint32_t>& slots);
 
     bool     isSupported_ = false;
     bool     settled_     = true;
     int      framesSinceKick_ = 0;
 
     // GPU resources
-    GLuint particleBuffer_    = 0;  // SSBO: Particle[]
-    GLuint integrateProgram_  = 0;  // compute: home-spring + damping + integrate (skeleton; SPH added later)
+    GLuint particleBuffer_    = 0;  // SSBO binding 0: Particle[]
+    GLuint activeBuffer_      = 0;  // SSBO binding 1: uint[] indices of the perturbed subset
+    GLuint densityProgram_    = 0;  // compute pass 1: density + pressure
+    GLuint forceProgram_      = 0;  // compute pass 2: forces + integrate
     size_t particleCapacity_  = 0;  // allocated slots
     int    particleCount_     = 0;  // active slots this seed
+    int    activeCount_       = 0;  // size of the perturbed subset the sim integrates
+    size_t activeCapacity_    = 0;  // allocated slots in activeBuffer_
 
     // id <-> slot mapping (dense). nodeId -> slot index in the SSBO.
     std::map<int, int> slotById_;
     std::vector<int>   idBySlot_;
 
-    // Tunables (seeded from gvk sample defaults; exposed for tuning later)
-    float homeStiffnessX_ = 8.0f;   // stiff X preserves Sugiyama layers
-    float homeStiffnessY_ = 2.0f;   // loose Y lets nodes shove vertically
-    float damping_        = 0.90f;  // per-step velocity damping
-    float settleEpsilon_  = 0.25f;  // max displacement/step below which we freeze
+    // Tunables. Kernels are dimensionless (q = r/h) so magnitude lives in these constants.
+    // Scaled for node-world-space (pixels; node ~150x50). Tune live once running.
+    float homeStiffnessX_  = 8.0f;    // stiff X preserves Sugiyama layers
+    float homeStiffnessY_  = 2.0f;    // loose Y lets nodes shove vertically
+    float damping_         = 0.90f;   // per-step velocity damping
+    float settleEpsilon_   = 0.25f;   // max displacement/step below which we freeze
+    float smoothingRadius_ = 250.0f;  // h: neighbor influence radius (~1.5x node width)
+    float particleMass_    = 1.0f;    // SPH mass
+    float gasConstant_     = 40.0f;   // pressure stiffness (repulsion strength)
+    float restDensity_     = 3.0f;    // target density; pressure kicks in above this
+    float viscosity_       = 6.0f;    // velocity smoothing
+    float maxSpeed_        = 4000.0f; // velocity clamp (px/sec) for stability
 };

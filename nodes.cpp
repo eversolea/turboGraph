@@ -692,16 +692,36 @@ namespace ImGui
 			// Create GPU connection with full polyline (for Catmull-Rom spline)
 			GPUConnectionData gpuConn = {};
 
-			// Copy control points (up to 8 max)
-			size_t numPointsToCopy = (routePoints.size() <= 8) ? routePoints.size() : 8;
-
 			// Safety check: routePoints should always be >= 2 (source port + dest port minimum)
-			if (numPointsToCopy < 2) {
+			if (routePoints.size() < 2) {
 				continue;  // Skip invalid edge
 			}
 
-			for (size_t i = 0; i < numPointsToCopy; i++) {
-				gpuConn.controlPoints[i] = routePoints[i];
+			// Copy control points into the fixed-size GPU polyline (MAX_EDGE_POINTS).
+			// A deep edge accumulates one dummy waypoint per layer it crosses, so a route can
+			// exceed the cap. We must NEVER truncate (that would strand the far endpoint at an
+			// early layer). Instead, if over the cap, keep the first (source port) and last
+			// (dest port) exactly and evenly subsample the interior waypoints. The edge always
+			// reaches its true endpoints; only mid-curve precision degrades on very long edges.
+			size_t numPointsToCopy;
+			if (routePoints.size() <= (size_t)MAX_EDGE_POINTS) {
+				numPointsToCopy = routePoints.size();
+				for (size_t i = 0; i < numPointsToCopy; i++) {
+					gpuConn.controlPoints[i] = routePoints[i];
+				}
+			} else {
+				numPointsToCopy = MAX_EDGE_POINTS;
+				const size_t last = routePoints.size() - 1;
+				gpuConn.controlPoints[0] = routePoints[0];                  // keep source port
+				gpuConn.controlPoints[MAX_EDGE_POINTS - 1] = routePoints[last];  // keep dest port
+				// Evenly sample the interior across the original route.
+				for (int i = 1; i < MAX_EDGE_POINTS - 1; i++) {
+					float t = (float)i / (float)(MAX_EDGE_POINTS - 1);
+					size_t srcIdx = (size_t)(t * (float)last + 0.5f);
+					if (srcIdx == 0) srcIdx = 1;
+					if (srcIdx >= last) srcIdx = last - 1;
+					gpuConn.controlPoints[i] = routePoints[srcIdx];
+				}
 			}
 
 			gpuConn.numPoints = static_cast<uint32_t>(numPointsToCopy);

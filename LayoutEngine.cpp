@@ -254,15 +254,12 @@ void LayoutEngine::ComputeLayoutLayered(const GraphData::DataModel& model) {
     }
 #endif
 
-    // Build adjacency lists for active nodes only
-    std::map<int, std::vector<int>> outgoing;  // nodeId -> [target nodeIds]
-    std::map<int, std::vector<int>> incoming;  // nodeId -> [source nodeIds]
-    std::map<int, const GraphData::Node*> nodeById;
-
+    // Build the edge list for active nodes, applying connection substitution for expanded
+    // nodes. Node adjacency (outgoing/incoming/nodeById) is rebuilt inside LayoutNodesInternal.
+    std::vector<LayoutEdge> edges;
+    std::map<int, const GraphData::Node*> nodeById;  // for substitution lookups below
     for (const GraphData::Node* node : activeNodes) {
         nodeById[node->id] = node;
-        outgoing[node->id] = {};
-        incoming[node->id] = {};
     }
 
     // Build edge lists with connection substitution for expanded nodes
@@ -340,12 +337,50 @@ void LayoutEngine::ComputeLayoutLayered(const GraphData::DataModel& model) {
             printf("\n");
 #endif
 
-            outgoing[actualSrcNodeId].push_back(actualDstNodeId);
-            incoming[actualDstNodeId].push_back(actualSrcNodeId);
+            edges.push_back({actualSrcNodeId, actualDstNodeId});
             connectionCount++;
         }
     }
     printf("Total connections: %d (%d substituted)\n", connectionCount, substitutedCount);
+
+    // Run the shared Sugiyama phases on the active graph, placed at world origin.
+    LayoutResult result = LayoutNodesInternal(activeNodes, edges, ImVec2(0.0f, 0.0f));
+    nodePositions_ = std::move(result.positions);
+    nodeSizes_     = std::move(result.sizes);
+
+    auto end = std::chrono::high_resolution_clock::now();
+    auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end - start);
+    printf("LayoutEngine: Computed layered layout for %zu active nodes in %lld ms\n",
+           activeNodes.size(), duration.count());
+}
+
+// Shared Sugiyama coordinate assignment (Phases 1-4). Builds its own adjacency from the
+// given nodes + edges, runs the algorithm, and returns positions/sizes offset by `origin`.
+// Callers: full-graph layout (origin 0,0) and per-subgraph expand layout (origin = parent's
+// fixed slot). Uses the member dummy-node containers, so only one layout may run at a time
+// (fine: layout is synchronous).
+LayoutEngine::LayoutResult LayoutEngine::LayoutNodesInternal(
+    const std::vector<const GraphData::Node*>& activeNodes,
+    const std::vector<LayoutEdge>& edges,
+    ImVec2 origin) {
+
+    LayoutResult out;
+    std::map<int, ImVec2>& outPositions = out.positions;
+    std::map<int, ImVec2>& outSizes     = out.sizes;
+
+    // Rebuild adjacency from the node list + edges.
+    std::map<int, std::vector<int>> outgoing;  // nodeId -> [target nodeIds]
+    std::map<int, std::vector<int>> incoming;  // nodeId -> [source nodeIds]
+    std::map<int, const GraphData::Node*> nodeById;
+    for (const GraphData::Node* node : activeNodes) {
+        nodeById[node->id] = node;
+        outgoing[node->id] = {};
+        incoming[node->id] = {};
+    }
+    for (const LayoutEdge& e : edges) {
+        outgoing[e.src].push_back(e.dst);
+        incoming[e.dst].push_back(e.src);
+    }
 
     // Phase 1: Layer Assignment (Topological Sort with Longest Path)
     printf("\nPhase 1: Layer Assignment\n");
@@ -678,13 +713,13 @@ void LayoutEngine::ComputeLayoutLayered(const GraphData::DataModel& model) {
         for (int nodeId : layer) {
             if (nodeId < 0) {
                 // Dummy node - invisible, zero width
-                nodeSizes_[nodeId] = ImVec2(dummyNodeWidth, dummyNodeHeight);
+                outSizes[nodeId] = ImVec2(dummyNodeWidth, dummyNodeHeight);
                 printf("  Dummy %d: width=%.1f (invisible)\n", nodeId, dummyNodeWidth);
             } else {
                 // Real node
                 const GraphData::Node* node = nodeById[nodeId];
                 float nodeWidth = CalculateNodeWidth(*node);
-                nodeSizes_[nodeId] = ImVec2(nodeWidth, nodeHeight_);
+                outSizes[nodeId] = ImVec2(nodeWidth, nodeHeight_);
                 maxLayerWidths[layerIdx] = std::max(maxLayerWidths[layerIdx], nodeWidth);
                 printf("  Node %d (%s): width=%.1f\n", nodeId, node->name.c_str(), nodeWidth);
             }
@@ -810,20 +845,16 @@ void LayoutEngine::ComputeLayoutLayered(const GraphData::DataModel& model) {
 
         for (int nodeId : layer) {
             ImVec2 pos;
-            pos.x = currentX;
-            pos.y = nodeYPositions[nodeId];
-            nodePositions_[nodeId] = pos;
+            pos.x = origin.x + currentX;
+            pos.y = origin.y + nodeYPositions[nodeId];
+            outPositions[nodeId] = pos;
         }
 
         // Advance X position by max width in this layer + spacing
         currentX += maxLayerWidths[layerIdx] + layerSpacing;
     }
 
-    auto end = std::chrono::high_resolution_clock::now();
-    auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end - start);
-
-    printf("LayoutEngine: Computed layered layout for %zu active nodes (%d layers) in %lld ms\n",
-           activeNodes.size(), maxLayer + 1, duration.count());
+    return out;
 }
 
 void LayoutEngine::ToggleExpand(int nodeId) {

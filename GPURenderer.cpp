@@ -228,9 +228,10 @@ bool GPURenderer::Initialize() {
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, connectionBuffer_);
     glBufferData(GL_SHADER_STORAGE_BUFFER, maxConnections_ * sizeof(GPUConnectionData), nullptr, GL_DYNAMIC_DRAW);
 
-    // Vertex offset buffer (per-edge vertex start offset for sparse packing)
+    // Vertex offset buffer (per-edge vertex start offset for sparse packing).
+    // +1 for the trailing sentinel entry (totalVertices) used to bound the last edge's span.
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, vertexOffsetBuffer_);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, maxConnections_ * sizeof(uint32_t), nullptr, GL_DYNAMIC_DRAW);
+    glBufferData(GL_SHADER_STORAGE_BUFFER, (maxConnections_ + 1) * sizeof(uint32_t), nullptr, GL_DYNAMIC_DRAW);
 
     // Edge data buffer (intermediate: edge_build_compute.glsl output → bezier_compute.glsl input)
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, edgeDataBuffer_);
@@ -239,10 +240,11 @@ bool GPURenderer::Initialize() {
     // Edge vertex buffer (output from compute shader, input to vertex shader)
     // Each edge can have up to 8 control points = 7 spline segments
     // Each segment generates 16 interpolation points = 112 total points per edge
-    // Each point pair = 1 quad = 2 triangles = 6 vertices
-    // Max vertices per edge: 112 * 6 = 672 vertices (vs 96 for single bezier)
+    // Each point pair = 1 quad = 2 triangles = 6 vertices.
+    // Max interpolated points per edge: (MAX_EDGE_POINTS-1) segments * 16 + 1; each yields 6 verts.
     // Each vertex is 24 bytes (std430): [vec2 pos (8)][uint color (4)][4 byte padding][vec2 padding (8)]
-    size_t vertexCount = maxEdges_ * 112 * 6;  // 672 vertices per edge max
+    size_t maxVertsPerEdge = (size_t)((MAX_EDGE_POINTS - 1) * 16) * 6;  // matches CPU vertexOffsets math
+    size_t vertexCount = maxEdges_ * maxVertsPerEdge;
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, edgeVertexBuffer_);
     glBufferData(GL_SHADER_STORAGE_BUFFER, vertexCount * 24, nullptr, GL_DYNAMIC_DRAW);  // 24 bytes per vertex
 
@@ -449,6 +451,11 @@ void GPURenderer::RenderEdgesGPUBuild(const std::vector<GPUConnectionData>& conn
         maxConnections_ = connections.size() * 2;
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, connectionBuffer_);
         glBufferData(GL_SHADER_STORAGE_BUFFER, maxConnections_ * sizeof(GPUConnectionData), nullptr, GL_DYNAMIC_DRAW);
+
+        // Keep the vertex-offset buffer in lockstep (+1 for the sentinel entry). Previously this
+        // buffer was never resized, so a grown maxConnections_ could overrun it.
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, vertexOffsetBuffer_);
+        glBufferData(GL_SHADER_STORAGE_BUFFER, (maxConnections_ + 1) * sizeof(uint32_t), nullptr, GL_DYNAMIC_DRAW);
     }
 
     // Resize edge data buffer if needed (intermediate: edge_build_compute.glsl output → bezier_compute.glsl input)
@@ -459,13 +466,17 @@ void GPURenderer::RenderEdgesGPUBuild(const std::vector<GPUConnectionData>& conn
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, edgeDataBuffer_);
         glBufferData(GL_SHADER_STORAGE_BUFFER, maxEdges_ * sizeof(GPUEdgeData), nullptr, GL_DYNAMIC_DRAW);
 
-        size_t vertexCount = maxEdges_ * 16 * 2 * 3;
+        size_t maxVertsPerEdge = (size_t)((MAX_EDGE_POINTS - 1) * 16) * 6;  // must match init + CPU offsets
+        size_t vertexCount = maxEdges_ * maxVertsPerEdge;
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, edgeVertexBuffer_);
         glBufferData(GL_SHADER_STORAGE_BUFFER, vertexCount * 24, nullptr, GL_DYNAMIC_DRAW);
     }
 
     // Calculate per-edge vertex counts and offsets (where each edge's verticies starts in buffer) - "Sparse Vertex Packing"
-    std::vector<uint32_t> vertexOffsets(connections.size());
+    // NOTE: size is connections.size()+1; the trailing sentinel entry holds totalVertices so the
+    // compute shader can bound EVERY edge's span as [offset[i], offset[i+1]) - including the last
+    // edge. bezier_compute.glsl relies on this to zero the spans of culled edges (numPoints==0).
+    std::vector<uint32_t> vertexOffsets(connections.size() + 1);
     uint32_t currentOffset = 0;
     for (size_t i = 0; i < connections.size(); i++) {
         vertexOffsets[i] = currentOffset;
@@ -480,6 +491,7 @@ void GPURenderer::RenderEdgesGPUBuild(const std::vector<GPUConnectionData>& conn
         currentOffset += verticesForThisEdge;
     }
     uint32_t totalVertices = currentOffset;
+    vertexOffsets[connections.size()] = totalVertices;  // This last element of vertexOffsets is a sentinel read in by the shader for span-bounding
 
     // Upload connection data (positions + color/thickness)
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, connectionBuffer_);

@@ -894,6 +894,51 @@ void DataModel::CreateLargeTestHierarchy() {
     printf("========================================\n\n");
 }
 
+void DataModel::CreateLongEdgeTest() {
+    Clear();
+
+    // Minimal test for edge-polyline subsampling (MAX_EDGE_POINTS cap in the GPU edge path).
+    // A CHAIN of N nodes forces N layers (each node one layer deeper than the last). A single
+    // SKIP edge from the first node to the last then spans all N layers, so its route picks up
+    // ~N dummy waypoints. With N > MAX_EDGE_POINTS (32), the route exceeds the cap and must be
+    // subsampled while still reaching both true endpoints. Watch the skip edge in edge render
+    // modes 1/2/3: it must connect Start -> End across the whole graph, not stop early.
+    const int CHAIN_LEN = 40;  // > 32 so subsampling is exercised
+
+    std::vector<int> chain;
+    chain.reserve(CHAIN_LEN);
+    for (int i = 0; i < CHAIN_LEN; i++) {
+        std::string name = (i == 0) ? "Start"
+                         : (i == CHAIN_LEN - 1) ? "End"
+                         : ("Layer" + std::to_string(i));
+        Node node;
+        node.id = nextNodeId_++;
+        node.name = name;
+        node.isExpandable = false;
+        node.parentId = -1;
+        node.inputs.push_back(Port("in", PortType::FLOAT));
+        node.outputs.push_back(Port("out", PortType::FLOAT));
+        nodes_.push_back(node);
+        nodeIdToIndex_[node.id] = nodes_.size() - 1;
+        chain.push_back(node.id);
+    }
+
+    // Chain edges: establish the layers (short adjacent-layer edges).
+    for (int i = 0; i + 1 < CHAIN_LEN; i++) {
+        connections_.push_back(Connection(chain[i], 0, chain[i + 1], 0));
+    }
+
+    // The long skip edge under test: Start -> End, spanning every layer.
+    // End's input port 0 is used by the chain; add a second input port for the skip.
+    GetNodeMutable(chain[CHAIN_LEN - 1])->inputs.push_back(Port("skip", PortType::FLOAT));
+    connections_.push_back(Connection(chain[0], 0, chain[CHAIN_LEN - 1], 1));
+
+    printf("\n=== CreateLongEdgeTest ===\n");
+    printf("  %d-node chain + 1 skip edge (Start -> End) spanning all layers\n", CHAIN_LEN);
+    printf("  Skip route will exceed MAX_EDGE_POINTS (32) -> exercises subsampling\n");
+    printf("==========================\n\n");
+}
+
 void DataModel::CreateLargeWideTestHierarchy() {
     Clear();
 

@@ -415,6 +415,7 @@ int main(int, char**)
             //dataModel->CreateTestHierarchy();  // Simple test: 3 roots + 4 children
             dataModel->CreateLargeTestHierarchy();  // Larger test: 900 nodes, CNN+Transformer+FPN
             //dataModel->CreateLargeWideTestHierarchy();  // Wide test: ~1000 nodes, 10-15 per layer
+            //dataModel->CreateLongEdgeTest();  // Minimal: 40-node chain + long skip edge (tests polyline subsampling)
 
             // Step 2: Create layout engine and compute positions
             layoutEngine = new LayoutEngine();
@@ -429,7 +430,7 @@ int main(int, char**)
             // Choose layout algorithm:
             //layoutEngine->ComputeLayout(*dataModel);          // Grid layout (simple, fast)
             layoutEngine->ComputeLayoutLayered(*dataModel);  // Layered layout (hierarchical, reduces crossings)
-            layoutEngine->SetEdgeRenderMode(0);
+            layoutEngine->SetEdgeRenderMode(2);
 
             // Step 3: Set Architecture pointers
             graphView.SetDataModel(dataModel);

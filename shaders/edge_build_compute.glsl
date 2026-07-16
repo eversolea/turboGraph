@@ -6,9 +6,11 @@
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
 // Input: Connection data (polyline with up to 8 control points)
+#define MAX_EDGE_POINTS 32
+
 struct ConnectionData {
-    vec2 controlPoints[8]; // Polyline: [port, node, ...dummies..., node, port]
-    uint numPoints;        // Number of valid control points (2 to 8)
+    vec2 controlPoints[MAX_EDGE_POINTS]; // Polyline: [port, node, ...dummies..., node, port]
+    uint numPoints;        // Number of valid control points (2 to MAX_EDGE_POINTS)
     uint color;
     float thickness;
     float padding[3];
@@ -20,7 +22,7 @@ layout(std430, binding = 0) buffer ConnectionBuffer {
 
 // Output: Full edge data (same format as bezier_compute.glsl input)
 struct EdgeData {
-    vec2 controlPoints[8]; // Pass through polyline
+    vec2 controlPoints[MAX_EDGE_POINTS]; // Pass through polyline
     uint numPoints;
     uint color;
     float thickness;
@@ -66,7 +68,7 @@ void main() {
     }
 
     // Pass through polyline data (no modification needed)
-    for (uint i = 0; i < 8; i++) {
+    for (uint i = 0u; i < uint(MAX_EDGE_POINTS); i++) {
         edges[connIdx].controlPoints[i] = conn.controlPoints[i];
     }
     edges[connIdx].numPoints = conn.numPoints;
