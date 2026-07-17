@@ -571,6 +571,129 @@ namespace ImGui
 		ImGui::PopStyleVar();
 	}
 
+	ImVec2 GraphView::GetRenderedNodeSize(const GraphData::Node& dataNode, ImVec2 pos)
+	{
+		NodeView* view = GetNodeView(dataNode, pos);  // creates + caches if missing
+		if (!view) return ImVec2(150.0f, 50.0f);
+		return view->area_node_.GetSize();
+	}
+
+	void GraphView::BuildOverlayNodeText(int nodeId, ImVec2 livePos, uint32_t color,
+	                                     std::vector<GPUCharData>& out) const
+	{
+		if (!gpuRenderer_) return;
+		auto it = nodeViewCache_.find(nodeId);
+		if (it == nodeViewCache_.end()) return;
+		const NodeView* node = it->second;
+		const GraphData::Node* dataNode = dataModel ? dataModel->GetNode(nodeId) : nullptr;
+		if (!dataNode) return;
+
+		// The cached connector geometry is relative to the node's BAKED top-left. Offset by how far
+		// the node has moved (livePos - bakedTopLeft) so labels track the live position.
+		ImVec2 off = ImVec2(livePos.x - node->area_node_.Min.x,
+		                    livePos.y - node->area_node_.Min.y);
+
+		// Title
+		gpuRenderer_->BuildTextChars(dataNode->name.c_str(),
+		                             ImVec2(livePos.x + 8.0f, livePos.y + 4.0f), color, out);
+
+		// Input connector labels
+		for (int i = 0; i < node->inputs_.size(); ++i) {
+			const NodesInput* input = node->inputs_[i];
+			if (input->type_ == ImGuiNodesConnectorType_Invisible) continue;
+			ImVec2 p = ImVec2(input->area_name_.Min.x + off.x, input->area_name_.Min.y + off.y);
+			gpuRenderer_->BuildTextChars(input->name_, p, color, out);
+		}
+		// Output connector labels
+		for (int i = 0; i < node->outputs_.size(); ++i) {
+			const NodesOutput* output = node->outputs_[i];
+			if (output->type_ == ImGuiNodesConnectorType_Invisible) continue;
+			ImVec2 p = ImVec2(output->area_name_.Min.x + off.x, output->area_name_.Min.y + off.y);
+			gpuRenderer_->BuildTextChars(output->name_, p, color, out);
+		}
+	}
+
+	void GraphView::BuildOverlayEdges(const std::function<ImVec2(int)>& livePos,
+	                                  std::vector<GPUConnectionData>& out) const
+	{
+		if (!dataModel || !layoutEngine) return;
+
+		// Per-node world offset from baked top-left to live position (0 for non-animated nodes).
+		auto liveOffset = [&](int nodeId) -> ImVec2 {
+			auto it = nodeViewCache_.find(nodeId);
+			if (it == nodeViewCache_.end()) return ImVec2(0.0f, 0.0f);
+			ImVec2 baked = it->second->area_node_.Min;
+			ImVec2 lp = livePos(nodeId);
+			return ImVec2(lp.x - baked.x, lp.y - baked.y);
+		};
+
+		for (const auto& conn : dataModel->GetConnections()) {
+			int srcNodeId = conn.sourceNodeId, dstNodeId = conn.targetNodeId;
+			int srcPort = conn.sourcePortIndex, dstPort = conn.targetPortIndex;
+
+			// Same expand/collapse substitution as the tile path.
+			if (layoutEngine->IsExpanded(srcNodeId)) {
+				const GraphData::Node* c = dataModel->FindChildProvidingOutputPort(srcNodeId, conn.sourcePortIndex);
+				if (c) { srcNodeId = c->id; srcPort = dataModel->FindChildPortIndex(c->parentOutputPortMap, conn.sourcePortIndex); }
+				else continue;
+			}
+			if (layoutEngine->IsExpanded(dstNodeId)) {
+				const GraphData::Node* c = dataModel->FindChildAcceptingInputPort(dstNodeId, conn.targetPortIndex);
+				if (c) { dstNodeId = c->id; dstPort = dataModel->FindChildPortIndex(c->parentInputPortMap, conn.targetPortIndex); }
+				else continue;
+			}
+
+			// ONLY edges touching an animated node (the inverse of the tile path's hole-punch).
+			if (!IsAnimated(srcNodeId) && !IsAnimated(dstNodeId)) continue;
+
+			std::vector<ImVec2> routePoints = layoutEngine->GetEdgeRoutePoints(srcNodeId, dstNodeId);
+			// Freshly-expanded children aren't in layoutEngine->nodePositions_ yet (only committed
+			// on settle), so GetEdgeRoutePoints returns empty for them. Fall back to a direct 2-point
+			// route; the endpoints are overwritten with live port positions just below anyway.
+			if (routePoints.size() < 2) {
+				routePoints.clear();
+				routePoints.push_back(ImVec2(0.0f, 0.0f));  // placeholder src (set below)
+				routePoints.push_back(ImVec2(0.0f, 0.0f));  // placeholder dst (set below)
+			}
+
+			// Endpoints: use cached port positions offset to the live node position. (Dummy
+			// waypoints in the middle stay at their baked positions - fine, endpoints dominate.)
+			ImVec2 srcOff = liveOffset(srcNodeId);
+			ImVec2 dstOff = liveOffset(dstNodeId);
+			auto sit = nodeViewCache_.find(srcNodeId);
+			if (sit != nodeViewCache_.end() && srcPort >= 0 && srcPort < (int)sit->second->outputs_.size()) {
+				ImVec2 pp = sit->second->outputs_[srcPort]->pos_;
+				routePoints[0] = ImVec2(pp.x + srcOff.x, pp.y + srcOff.y);
+			}
+			auto dit = nodeViewCache_.find(dstNodeId);
+			if (dit != nodeViewCache_.end() && dstPort >= 0 && dstPort < (int)dit->second->inputs_.size()) {
+				ImVec2 pp = dit->second->inputs_[dstPort]->pos_;
+				routePoints.back() = ImVec2(pp.x + dstOff.x, pp.y + dstOff.y);
+			}
+
+			GPUConnectionData gpuConn = {};
+			size_t n = routePoints.size() <= (size_t)MAX_EDGE_POINTS ? routePoints.size() : (size_t)MAX_EDGE_POINTS;
+			if (n < 2) continue;
+			if (routePoints.size() <= (size_t)MAX_EDGE_POINTS) {
+				for (size_t i = 0; i < n; i++) gpuConn.controlPoints[i] = routePoints[i];
+			} else {
+				const size_t last = routePoints.size() - 1;
+				gpuConn.controlPoints[0] = routePoints[0];
+				gpuConn.controlPoints[MAX_EDGE_POINTS - 1] = routePoints[last];
+				for (int i = 1; i < MAX_EDGE_POINTS - 1; i++) {
+					float t = (float)i / (float)(MAX_EDGE_POINTS - 1);
+					size_t si = (size_t)(t * (float)last + 0.5f);
+					if (si == 0) si = 1; if (si >= last) si = last - 1;
+					gpuConn.controlPoints[i] = routePoints[si];
+				}
+			}
+			gpuConn.numPoints = (uint32_t)n;
+			gpuConn.color = ImGui::ColorConvertFloat4ToU32(ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+			gpuConn.thickness = 2.0f;
+			out.push_back(gpuConn);
+		}
+	}
+
 	////////////////////////////////////////////////////////////////////////////////
 	// High-level rendering methods
 	////////////////////////////////////////////////////////////////////////////////
@@ -665,6 +788,11 @@ namespace ImGui
 					dstPort = dataModel->FindChildPortIndex(child->parentInputPortMap, conn.targetPortIndex);
 				} else continue;  // Skip if no active child
 			}
+
+			// Hole-punch: skip edges touching an animated node - they're redrawn live from the
+			// overlay so they move with the node instead of staying baked at the old position.
+			if (IsAnimated(srcNodeId) || IsAnimated(dstNodeId))
+				continue;
 
 			// Get edge route through dummy nodes (returns node centers)
 			std::vector<ImVec2> routePoints = layoutEngine->GetEdgeRoutePoints(srcNodeId, dstNodeId);
@@ -797,6 +925,10 @@ namespace ImGui
 			if (use_culling && !culling_rect_.Overlaps(node->area_node_))
 				continue;
 
+			// Hole-punch: skip nodes being animated - the overlay draws them live from the SSBO.
+			if (IsAnimated(pair.first))
+				continue;
+
 			GPUNodeData nodeData;
 			nodeData.pos = node->area_node_.Min;
 			nodeData.size = node->area_node_.GetSize();
@@ -887,6 +1019,10 @@ namespace ImGui
 
 				// Skip invisible or culled nodes
 				if (!culling_rect_.Overlaps(node->area_node_))
+					continue;
+
+				// Hole-punch: animated nodes are drawn live by the overlay, not baked here.
+				if (IsAnimated(pair.first))
 					continue;
 
 				// DEBUG: Print color being used (once)

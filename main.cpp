@@ -867,6 +867,15 @@ int main(int, char**)
                         physicsCollapseParentId = parentId;
                         physicsCollapseChildIds = childIds;
                         physicsCollapseNeighbors = neighbors;
+                        // Hole-punch the moving nodes out of the tiles (overlay draws them live).
+                        graphView.SetAnimatedNodes(physicsSim.GetActiveNodeIds());
+                        // Dirty their current tiles + force a re-bake so the frozen copies vanish.
+                        for (int id : physicsSim.GetActiveNodeIds()) {
+                            if (layoutEngine->HasNodePosition(id))
+                                tileCache.MarkDirty(layoutEngine->GetNodeBounds(id));
+                        }
+                        graphView.connectionCacheValid_ = false;
+                        nodesDirty = true;   // force the one-time re-bake that applies the hole-punch
                         needsRender = true;
                     }
                 }
@@ -908,7 +917,12 @@ int main(int, char**)
                             for (const auto& [cid, cpos] : sub.positions) {
                                 if (cid < 0) continue;  // skip subgraph dummies
                                 homes[cid] = cpos;
-                                sizes[cid] = layoutEngine->GetNodeSize(cid);
+                                // Use the TRUE rendered size (varies by port count), not the
+                                // fixed-height LayoutEngine size, so the animated overlay matches
+                                // the eventual baked node dimensions.
+                                const GraphData::Node* cn = dataModel->GetNode(cid);
+                                sizes[cid] = cn ? graphView.GetRenderedNodeSize(*cn, cpos)
+                                                : layoutEngine->GetNodeSize(cid);
                             }
 
                             // Active subset = children + every node physically NEAR the parent.
@@ -936,11 +950,31 @@ int main(int, char**)
                                     activeSubset.push_back(id);
                             }
 
+                            // Give every animated node its TRUE rendered size so the overlay boxes
+                            // match the eventual baked dimensions (neighbors too, not just children).
+                            for (int id : activeSubset) {
+                                const GraphData::Node* n = dataModel->GetNode(id);
+                                if (n && homes.count(id))
+                                    sizes[id] = graphView.GetRenderedNodeSize(*n, homes[id]);
+                            }
+
                             physicsSim.BeginTransition(homes, sizes, spawnPoint, activeSubset);
                             physicsActive = true;
                             physicsCommitPending = true;
                             physicsNewSizes = std::move(sizes);  // apply to nodeSizes_ on commit
                             physicsParentId = parentId;
+
+                            // Hole-punch: tell the tile baker to skip the moving nodes (they're
+                            // drawn live by the overlay) so we don't get a frozen ghost underneath.
+                            graphView.SetAnimatedNodes(physicsSim.GetActiveNodeIds());
+
+                            // Dirty the tiles holding the about-to-move nodes (at their CURRENT
+                            // baked positions) so they re-bake once WITHOUT those nodes. Otherwise
+                            // the stale cached tile keeps showing a frozen duplicate under the overlay.
+                            for (int id : physicsSim.GetActiveNodeIds()) {
+                                if (layoutEngine->HasNodePosition(id))
+                                    tileCache.MarkDirty(layoutEngine->GetNodeBounds(id));
+                            }
 
                             // Drop the parent's cached view (replaced by children) and invalidate
                             // the connection cache so the new topology draws once we commit.
@@ -950,6 +984,7 @@ int main(int, char**)
                                 graphView.nodeViewCache_.erase(it);
                             }
                             graphView.connectionCacheValid_ = false;
+                            nodesDirty = true;   // force the one-time re-bake that applies the hole-punch
                             needsRender = true;
                         } else {
                             // Select node (hold Ctrl to add to selection)
@@ -1016,6 +1051,21 @@ int main(int, char**)
             physicsSim.Step(2.0f / 60.0f);
             needsRender = true;          // keep the frame loop hot while animating
             isInteracting = true;
+
+            // Refresh the hole-punch set each step: wake-on-contact can add nodes to the active
+            // set mid-animation. A newly-woken node was baked into its tile (it wasn't animated at
+            // the last bake), so dirty its tile too, or it shows a frozen copy under the overlay.
+            {
+                const std::set<int>& nowActive = physicsSim.GetActiveNodeIds();
+                for (int id : nowActive) {
+                    if (!graphView.IsAnimated(id) && layoutEngine->HasNodePosition(id)) {
+                        tileCache.MarkDirty(layoutEngine->GetNodeBounds(id));  // newly woken this step
+                        nodesDirty = true;
+                    }
+                }
+                graphView.SetAnimatedNodes(nowActive);
+            }
+
             if (physicsSim.IsSettled()) {
                 physicsActive = false;
                 printf("PhysicsLayoutSimulation: settled\n");
@@ -1069,6 +1119,7 @@ int main(int, char**)
                     }
 
                     graphView.connectionCacheValid_ = false;
+                    graphView.ClearAnimatedNodes();  // stop hole-punching: re-bake everything now
                     nodesDirty = true;
                     needsRender = true;
                     physicsOldPositions.clear();
@@ -1141,6 +1192,7 @@ int main(int, char**)
                     }
 
                     graphView.connectionCacheValid_ = false;
+                    graphView.ClearAnimatedNodes();  // stop hole-punching: re-bake everything now
                     nodesDirty = true;
                     needsRender = true;
                     physicsOldPositions.clear();
@@ -1174,10 +1226,52 @@ int main(int, char**)
         // Physics overlay: while the sim is active, draw nodes directly from the particle SSBO
         // on top of the composited tiles (foundation for the SPH expand/collapse animation).
         if (physicsActive && useGPURendering && gpuRenderer.IsSupported()) {
+            ImVec2 overlayViewport((float)window_width, (float)window_height);
+
+            // Overlay EDGES: redraw edges touching an animated node at their LIVE positions, so
+            // connections follow the moving nodes (they were hole-punched out of the frozen tiles).
+            // Drawn BEFORE the nodes so node bodies sit on top of the edge endpoints (tile order).
+            {
+                std::vector<GPUConnectionData> overlayEdges;
+                graphView.BuildOverlayEdges(
+                    [&](int id) -> ImVec2 {
+                        // Animated endpoint -> live sim position; otherwise its committed layout
+                        // slot (so the fixed end of a half-moving edge stays put, not at origin).
+                        if (graphView.IsAnimated(id)) return physicsSim.GetParticlePosition(id);
+                        return layoutEngine->GetNodePosition(id);
+                    },
+                    overlayEdges);
+                if (!overlayEdges.empty()) {
+                    gpuRenderer.RenderEdgesGPUBuild(
+                        overlayEdges, ImRect(), ImVec2(-cameraOffset.x, -cameraOffset.y),
+                        cameraZoom, layoutEngine->GetEdgeRenderMode(),
+                        overlayWindowPos, overlayViewport);
+                }
+            }
+
             gpuRenderer.RenderParticleNodes(
                 physicsSim.GetParticleBuffer(), physicsSim.GetParticleCount(),
                 cameraOffset, cameraZoom, overlayWindowPos,
                 ImVec2((float)window_width, (float)window_height));
+
+            // Overlay TEXT: draw each animated node's title at its LIVE position, using the same
+            // SDF path as the tiles but with the screen-space transform. Reuses RenderText's
+            // generalized transform (windowPos + window viewportSize instead of tile 8192 space).
+            if (gpuRenderer.IsSDFReady()) {
+                std::vector<GPUCharData> overlayChars;
+                uint32_t textColor = ImGui::GetColorU32(ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+                for (int id : physicsSim.GetActiveNodeIds()) {
+                    ImVec2 p = physicsSim.GetParticlePosition(id);  // live top-left, world space
+                    // Title + input/output port labels, positioned at the node's live location.
+                    graphView.BuildOverlayNodeText(id, p, textColor, overlayChars);
+                }
+                if (!overlayChars.empty()) {
+                    gpuRenderer.RenderText(overlayChars, ImRect(),
+                                           ImVec2(-cameraOffset.x, -cameraOffset.y), cameraZoom,
+                                           overlayWindowPos,
+                                           ImVec2((float)window_width, (float)window_height));
+                }
+            }
         }
 
         SDL_GL_SwapWindow(window);

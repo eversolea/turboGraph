@@ -6,12 +6,16 @@
 #include "imgui_internal.h"
 #include <cstdint>
 #include <unordered_map>
+#include <set>
+#include <functional>
 #include "DataModel.h"
 #include "LayoutEngine.h"
 
 // Forward declarations
 struct Tile;
 class GPURenderer;
+struct GPUCharData;
+struct GPUConnectionData;
 
 namespace ImGui
 {
@@ -524,6 +528,26 @@ namespace ImGui
 		void RenderInteractive(ImVec2 windowPos, ImVec2 cameraOffset, float cameraZoom);
 		void RenderMinimap(ImRect minimapArea, ImVec2 worldSize);
 
+		// True RENDERED size of a node (varies by input/output count), from its NodeView geometry -
+		// creating the view if needed. LayoutEngine::GetNodeSize uses a FIXED height, so the overlay
+		// must use this to match the eventual baked node dimensions. `pos` seeds a freshly-created view.
+		ImVec2 GetRenderedNodeSize(const GraphData::Node& dataNode, ImVec2 pos);
+
+		// Build SDF char quads (title + port labels) for an animated node, positioned at its LIVE
+		// world top-left `livePos`. Reuses the node's cached connector geometry, offset from its
+		// baked position to livePos, so overlay text matches the baked layout exactly. Appends to
+		// `out`. Used by the expand/collapse overlay to draw text on moving nodes.
+		void BuildOverlayNodeText(int nodeId, ImVec2 livePos, uint32_t color,
+		                          std::vector<GPUCharData>& out) const;
+
+		// Build GPUConnectionData for every edge that touches an animated node, using LIVE endpoint
+		// positions (via livePos(nodeId) -> world top-left) so edges follow the moving nodes. Mirrors
+		// the tile edge-build (substitution, dummy routing) but offsets an animated node's cached
+		// port positions by (livePos - bakedTopLeft). Appends to `out`. `livePos` should return the
+		// baked position for non-animated endpoints.
+		void BuildOverlayEdges(const std::function<ImVec2(int)>& livePos,
+		                       std::vector<GPUConnectionData>& out) const;
+
 		// Interaction helpers (called from main.cpp)
 		NodeView* GetNodeAt(ImVec2 worldPos);
 		int GetExpandedSubgraphAt(ImVec2 worldPos);  // Returns parent ID if clicked on subgraph boundary, -1 otherwise
@@ -568,6 +592,16 @@ namespace ImGui
 
 		// Flag to track if connection cache is valid (invalidate when DataModel connections change)
 		bool connectionCacheValid_ = false;
+
+		// Node ids currently being animated by the physics sim (expand/collapse). These are drawn
+		// LIVE by the GPU overlay from the particle SSBO, so tile baking SKIPS them (nodes, their
+		// edges, circles, text) - otherwise they'd appear twice: once frozen in the tile at their
+		// old position, once moving in the overlay ("ghost-doubling"). Empty when idle -> everything
+		// bakes normally. Set each frame during an animation, cleared on settle/commit.
+		std::set<int> animatedNodeIds_;
+		void SetAnimatedNodes(const std::set<int>& ids) { animatedNodeIds_ = ids; }
+		void ClearAnimatedNodes() { animatedNodeIds_.clear(); }
+		bool IsAnimated(int nodeId) const { return animatedNodeIds_.count(nodeId) != 0; }
 
 		// Retrieves cached NodeView for the given nodeID, or creates and caches it if not found
 		NodeView* GetNodeView(const GraphData::Node& dataNode, ImVec2 position);

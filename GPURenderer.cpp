@@ -441,7 +441,9 @@ void GPURenderer::RenderEdgesGPUBuild(const std::vector<GPUConnectionData>& conn
                                        const ImRect& cullingRect,
                                        const ImVec2& worldShift,
                                        float scale,
-                                       int edgeRenderMode) {
+                                       int edgeRenderMode,
+                                       const ImVec2& windowPos,
+                                       const ImVec2& viewportSize) {
     if (!isSupported_ || connections.empty()) return;
 
     // Set up OpenGL state for alpha blending
@@ -519,7 +521,10 @@ void GPURenderer::RenderEdgesGPUBuild(const std::vector<GPUConnectionData>& conn
 
     glUniform1ui(numConnectionsLoc, (GLuint)connections.size());
     glUniform4f(cullingRectLoc, cullingRect.Min.x, cullingRect.Min.y, cullingRect.Max.x, cullingRect.Max.y);
-    glUniform1i(useCullingLoc, 1);  // Enable culling
+    // Cull only when a real culling rect was given. The screen overlay passes an empty rect (it
+    // draws just the few on-screen animated edges); culling against a zero rect would drop them all.
+    bool doCull = (cullingRect.GetWidth() > 0.0f && cullingRect.GetHeight() > 0.0f);
+    glUniform1i(useCullingLoc, doCull ? 1 : 0);
 
     GLuint numWorkGroups = ((GLuint)connections.size() + 255) / 256;
     glDispatchCompute(numWorkGroups, 1, 1);
@@ -545,6 +550,8 @@ void GPURenderer::RenderEdgesGPUBuild(const std::vector<GPUConnectionData>& conn
     glUseProgram(edgeRenderProgram_);
     glUniform2f(glGetUniformLocation(edgeRenderProgram_, "worldShift"), worldShift.x, worldShift.y);
     glUniform1f(glGetUniformLocation(edgeRenderProgram_, "scale"), scale);
+    glUniform2f(glGetUniformLocation(edgeRenderProgram_, "windowPos"), windowPos.x, windowPos.y);
+    glUniform2f(glGetUniformLocation(edgeRenderProgram_, "viewportSize"), viewportSize.x, viewportSize.y);
 
     // Rebind buffer as GL_ARRAY_BUFFER for VAO
     glBindBuffer(GL_ARRAY_BUFFER, edgeVertexBuffer_);
@@ -763,10 +770,41 @@ const BMGlyph* GPURenderer::GetGlyph(int charCode) const {
     return bmFont_.GetGlyph(charCode);
 }
 
+void GPURenderer::BuildTextChars(const char* text, ImVec2 startPos, uint32_t color,
+                                 std::vector<GPUCharData>& out) const {
+    const float FONT_SCALE = 18.0f / 32.0f;  // 32 = original SDF glyph size in the atlas
+    float cursorX = startPos.x;
+    float cursorY = startPos.y;
+    for (const char* s = text; *s; s++) {
+        unsigned int c = (unsigned int)(unsigned char)*s;
+        if (c < 32 || c >= 128) continue;  // ASCII printable only
+        const BMGlyph* glyph = bmFont_.GetGlyph(c);
+        if (!glyph) continue;
+
+        float x0 = cursorX + (glyph->xoffset * FONT_SCALE);
+        float y0 = cursorY + (glyph->yoffset * FONT_SCALE);
+        float x1 = x0 + (glyph->width * FONT_SCALE);
+        float y1 = y0 + (glyph->height * FONT_SCALE);
+        if (glyph->width > 0 && glyph->height > 0) {
+            GPUCharData cd;
+            cd.pos = ImVec2(x0, y0);
+            cd.size = ImVec2(x1 - x0, y1 - y0);
+            cd.uv0 = glyph->uv0;
+            cd.uv1 = glyph->uv1;
+            cd.color = color;
+            cd.padding[0] = cd.padding[1] = cd.padding[2] = 0.0f;
+            out.push_back(cd);
+        }
+        cursorX += (glyph->xadvance * FONT_SCALE);
+    }
+}
+
 void GPURenderer::RenderText(const std::vector<GPUCharData>& chars,
                               const ImRect& cullingRect,
                               const ImVec2& worldShift,
-                              float scale) {
+                              float scale,
+                              const ImVec2& windowPos,
+                              const ImVec2& viewportSize) {
     if (!isSupported_ || chars.empty()) return;
 
     if (!fontAtlasSDF_) {
@@ -796,6 +834,8 @@ void GPURenderer::RenderText(const std::vector<GPUCharData>& chars,
     glUseProgram(textRenderProgram_);
     glUniform2f(glGetUniformLocation(textRenderProgram_, "worldShift"), worldShift.x, worldShift.y);
     glUniform1f(glGetUniformLocation(textRenderProgram_, "scale"), scale);
+    glUniform2f(glGetUniformLocation(textRenderProgram_, "windowPos"), windowPos.x, windowPos.y);
+    glUniform2f(glGetUniformLocation(textRenderProgram_, "viewportSize"), viewportSize.x, viewportSize.y);
 
     // Bind SDF atlas texture (GL_TEXTURE0 is default, no need to activate)
     glBindTexture(GL_TEXTURE_2D, fontAtlasSDF_);

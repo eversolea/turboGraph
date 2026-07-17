@@ -132,6 +132,10 @@ public:
     GLuint GetActiveBuffer() const { return activeBuffer_; }
     int    GetActiveCount() const { return activeCount_; }
 
+    // The node ids currently in the active set (moving this animation). The tile baker uses this
+    // to hole-punch: it skips these nodes/edges so they don't appear frozen under the live overlay.
+    const std::set<int>& GetActiveNodeIds() const { return activeIds_; }
+
     // The SSBO holding Particle[] — bound by the renderer to read live positions.
     GLuint GetParticleBuffer() const { return particleBuffer_; }
     int    GetParticleCount() const { return particleCount_; }

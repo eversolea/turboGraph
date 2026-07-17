@@ -108,7 +108,9 @@ public:
                              const ImRect& cullingRect,
                              const ImVec2& worldShift,
                              float scale,
-                             int edgeRenderMode = 2);  // 0=BezierDirect, 1=Polyline, 2=CatmullRom, 3=BezierChain
+                             int edgeRenderMode = 2,  // 0=BezierDirect, 1=Polyline, 2=CatmullRom, 3=BezierChain
+                             const ImVec2& windowPos = ImVec2(0.0f, 0.0f),
+                             const ImVec2& viewportSize = ImVec2(8192.0f, 8192.0f));
 
     // Render node rectangles to currently bound FBO
     void RenderNodeRects(const std::vector<GPUNodeData>& nodes,
@@ -116,11 +118,21 @@ public:
                          const ImVec2& worldShift,
                          float scale);
 
-    // Render text characters using SDF atlas to currently bound FBO
+    // Append SDF char quads for `text` starting at `startPos` (top-left, world space) to `out`.
+    // Shared glyph-layout logic so tile bake and screen overlay produce identical text.
+    void BuildTextChars(const char* text, ImVec2 startPos, uint32_t color,
+                        std::vector<GPUCharData>& out) const;
+
+    // Render text characters using SDF atlas to currently bound FBO.
+    // The transform is general: worldShift/scale/windowPos/viewportSize map world -> NDC.
+    //   Tile FBO   (default): windowPos=(0,0), viewportSize=(8192,8192).
+    //   Screen overlay:       pass camera windowPos + actual window size.
     void RenderText(const std::vector<GPUCharData>& chars,
                     const ImRect& cullingRect,
                     const ImVec2& worldShift,
-                    float scale);
+                    float scale,
+                    const ImVec2& windowPos = ImVec2(0.0f, 0.0f),
+                    const ImVec2& viewportSize = ImVec2(8192.0f, 8192.0f));
 
     // Render circles (for edge endpoints) to currently bound FBO
     void RenderCircles(const std::vector<GPUCircleData>& circles,
