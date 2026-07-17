@@ -152,7 +152,9 @@ public:
     // Render nodes directly from a physics particle SSBO (overlay path for SPH animation).
     // Reads live positions from particleBuffer (bound at SSBO binding 0), draws each of
     // particleCount nodes as a camera-transformed quad to the currently bound framebuffer.
-    void RenderParticleNodes(GLuint particleBuffer, int particleCount,
+    // Draws ONLY the active subset (activeBuffer[0..activeCount) indexes into particleBuffer), so
+    // inactive nodes remain shown by their baked tiles rather than covered by a textless overlay box.
+    void RenderParticleNodes(GLuint particleBuffer, GLuint activeBuffer, int activeCount,
                              ImVec2 cameraOffset, float cameraZoom,
                              ImVec2 windowPos, ImVec2 viewportSize);
 

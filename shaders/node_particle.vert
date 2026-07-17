@@ -19,6 +19,12 @@ struct Particle {
 layout(std430, binding = 0) buffer ParticleBuffer {
     Particle particles[];
 };
+// Active-subset index list: the overlay draws ONLY these (the moving nodes), matching the tile
+// hole-punch. Inactive nodes stay shown by their baked tile - drawing an overlay box over them
+// would cover their baked text (they have no overlay text). One instance per active index.
+layout(std430, binding = 1) buffer ActiveBuffer {
+    uint activeIdx[];
+};
 
 uniform vec2  cameraOffset;   // world coord at top-left of viewport
 uniform float cameraZoom;
@@ -38,9 +44,11 @@ const uint PARTICLE_ACTIVE = 1u;
 const uint PARTICLE_FADING = 8u;   // collapsing child: alpha fades to 0 as it reaches its home
 
 void main() {
-    Particle p = particles[gl_InstanceID];
+    // gl_InstanceID indexes the ACTIVE list, not the whole particle array - so only moving nodes
+    // are drawn (inactive nodes remain shown by their baked tiles).
+    Particle p = particles[activeIdx[gl_InstanceID]];
 
-    // Cull inactive particles by collapsing the quad to a degenerate point.
+    // Safety: skip if somehow flagged inactive.
     if ((p.flags & PARTICLE_ACTIVE) == 0u) {
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);  // offscreen
         return;

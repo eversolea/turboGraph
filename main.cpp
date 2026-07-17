@@ -353,6 +353,10 @@ int main(int, char**)
     // GPU physics layout simulation (SPH skeleton: press P to nudge nodes off-home).
     PhysicsLayoutSimulation physicsSim;
     bool physicsActive = false;  // true while an animation is settling (overlay draw + step)
+    // Keeps the overlay drawing for ONE extra frame after commit, covering the gap until the tiles
+    // re-bake (which happens at the top of the NEXT frame). Without it, the settle frame shows the
+    // still-hole-punched tiles with the overlay already off -> a one-frame empty parent + stray edges.
+    bool physicsOverlayLinger = false;
     // State captured when an expand/collapse animation begins, consumed once on settle to commit
     // the animated positions into the layout (tiles + hit-test).
     bool physicsCommitPending = false;
@@ -609,6 +613,7 @@ int main(int, char**)
                 // Bind tile FBO and clear
                 glBindFramebuffer(GL_FRAMEBUFFER, tile->fbo);
                 glViewport(0, 0, TileCache::TILE_SIZE, TileCache::TILE_SIZE);
+                glDisable(GL_SCISSOR_TEST);  // full-tile bake: never clip (overlay may have left a scissor set)
                 glClearColor(bg.x, bg.y, bg.z, bg.w);
                 glClear(GL_COLOR_BUFFER_BIT);
 
@@ -1082,11 +1087,12 @@ int main(int, char**)
                         physicsParentId = -1;
                     }
 
-                    // Snap nodes that settled close to their fixed home exactly onto it - kills the
-                    // slow asymptotic tail AND stragglers that froze a bit off their Sugiyama slot
-                    // (the "one node standing out above the line"). Nodes genuinely displaced by the
-                    // expanded subgraph are far beyond the threshold and keep their pushed position.
-                    physicsSim.SnapSettledToHome(physicsSim.GetSnapDistance());
+                    // NOTE: no snap-to-home on EXPAND. Neighbors moved specifically to make room for
+                    // the subgraph; the sim's collision-resolved positions ARE their correct final
+                    // spots. Snapping them back to their original Sugiyama slots would undo the room
+                    // they made and drop them on top of the children now occupying that space.
+                    // (Snap only makes sense on COLLAPSE, where the subgraph is gone and neighbors
+                    // genuinely should return home.)
 
                     // Overwrite active node positions with the settled particle positions.
                     // (Children gained positions; neighbors may have shifted under pressure.)
@@ -1119,7 +1125,10 @@ int main(int, char**)
                     }
 
                     graphView.connectionCacheValid_ = false;
-                    graphView.ClearAnimatedNodes();  // stop hole-punching: re-bake everything now
+                    // Keep hole-punch + overlay for ONE more frame (linger) so the overlay covers the
+                    // parent/edges until this re-bake actually lands next frame. Cleared in the
+                    // linger-finalize step above.
+                    physicsOverlayLinger = true;
                     nodesDirty = true;
                     needsRender = true;
                     physicsOldPositions.clear();
@@ -1153,8 +1162,21 @@ int main(int, char**)
                     // what makes a later expand of this same parent treat it as a survivor instead
                     // of a phantom "newcomer" that teleports to the spawn point.
                     ImVec2 parentHome = physicsSim.GetFixedHome(physicsCollapseParentId);
-                    ImVec2 parentSize = layoutEngine->GetNodeSize(physicsCollapseParentId);
+                    // Recreate the parent's NodeView at its home (it was deleted on expand). Without
+                    // it the overlay can't draw the parent (BuildOverlayNodeText/Edges early-return
+                    // with no view) -> the one-frame empty parent box + edges to (0,0). Also gives
+                    // the true rendered size. Put it in nodePositions_ so hit-test/layout see it too.
+                    layoutEngine->nodePositions_[physicsCollapseParentId] = parentHome;
+                    const GraphData::Node* parentNode = dataModel->GetNode(physicsCollapseParentId);
+                    ImVec2 parentSize = parentNode
+                        ? graphView.GetRenderedNodeSize(*parentNode, parentHome)
+                        : layoutEngine->GetNodeSize(physicsCollapseParentId);
+                    layoutEngine->nodeSizes_[physicsCollapseParentId] = parentSize;
                     physicsSim.AddParticleAtHome(physicsCollapseParentId, parentHome, parentSize);
+
+                    // The reappearing parent is animated too (drawn by the overlay this frame), so
+                    // hole-punch it out of the tiles until settle.
+                    graphView.SetAnimatedNodes(physicsSim.GetActiveNodeIds());
 
                     // Phase 2: let the neighbors (+ reappeared parent) spring home unobstructed.
                     // With the children gone, anyone NOT still crowded by another expanded subgraph
@@ -1192,7 +1214,10 @@ int main(int, char**)
                     }
 
                     graphView.connectionCacheValid_ = false;
-                    graphView.ClearAnimatedNodes();  // stop hole-punching: re-bake everything now
+                    // Linger one frame (see expand commit) so the overlay covers the reappearing
+                    // parent + its edges until this re-bake lands next frame - fixes the one-frame
+                    // empty parent + stray (0,0) edges at collapse settle.
+                    physicsOverlayLinger = true;
                     nodesDirty = true;
                     needsRender = true;
                     physicsOldPositions.clear();
@@ -1223,10 +1248,22 @@ int main(int, char**)
         glClear(GL_COLOR_BUFFER_BIT);
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 
-        // Physics overlay: while the sim is active, draw nodes directly from the particle SSBO
-        // on top of the composited tiles (foundation for the SPH expand/collapse animation).
-        if (physicsActive && useGPURendering && gpuRenderer.IsSupported()) {
+        // Physics overlay: while the sim is active (or lingering one frame post-commit), draw nodes
+        // directly from the particle SSBO on top of the composited tiles.
+        if ((physicsActive || physicsOverlayLinger) && useGPURendering && gpuRenderer.IsSupported()) {
             ImVec2 overlayViewport((float)window_width, (float)window_height);
+
+            // Clip the overlay to the Node Editor's content region so it can't spill over other
+            // panels or outside the window. glScissor is in framebuffer pixels with a bottom-left
+            // origin, so scale window->framebuffer (DPI) and flip Y.
+            float fbScaleX = io.DisplaySize.x / (float)window_width;
+            float fbScaleY = io.DisplaySize.y / (float)window_height;
+            int scX = (int)(overlayWindowPos.x * fbScaleX);
+            int scY = (int)((io.DisplaySize.y) - (overlayWindowPos.y + overlayRegionAvail.y) * fbScaleY);
+            int scW = (int)(overlayRegionAvail.x * fbScaleX);
+            int scH = (int)(overlayRegionAvail.y * fbScaleY);
+            glEnable(GL_SCISSOR_TEST);
+            glScissor(scX, scY, scW, scH);
 
             // Overlay EDGES: redraw edges touching an animated node at their LIVE positions, so
             // connections follow the moving nodes (they were hole-punched out of the frozen tiles).
@@ -1250,7 +1287,8 @@ int main(int, char**)
             }
 
             gpuRenderer.RenderParticleNodes(
-                physicsSim.GetParticleBuffer(), physicsSim.GetParticleCount(),
+                physicsSim.GetParticleBuffer(), physicsSim.GetActiveBuffer(),
+                physicsSim.GetActiveCount(),
                 cameraOffset, cameraZoom, overlayWindowPos,
                 ImVec2((float)window_width, (float)window_height));
 
@@ -1271,6 +1309,21 @@ int main(int, char**)
                                            overlayWindowPos,
                                            ImVec2((float)window_width, (float)window_height));
                 }
+            }
+
+            glDisable(GL_SCISSOR_TEST);  // done clipping the overlay; don't leak into next frame
+
+            // Linger finalize (runs AFTER this frame's overlay draw): the commit happened earlier
+            // this frame but the tiles were baked stale at the top; the overlay above just covered
+            // the gap. Now clear the hole-punch set + re-dirty so NEXT frame's re-bake is clean and
+            // the overlay switches off with the baked tiles already correct - no empty-frame gap.
+            if (physicsOverlayLinger && !physicsActive) {
+                physicsOverlayLinger = false;
+                graphView.ClearAnimatedNodes();
+                for (const auto& [id, pos] : layoutEngine->nodePositions_)
+                    tileCache.MarkDirty(layoutEngine->GetNodeBounds(id));
+                nodesDirty = true;
+                needsRender = true;
             }
         }
 

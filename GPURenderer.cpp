@@ -448,7 +448,7 @@ void GPURenderer::RenderEdgesGPUBuild(const std::vector<GPUConnectionData>& conn
 
     // Set up OpenGL state for alpha blending
     glDisable(GL_DEPTH_TEST);
-    glDisable(GL_SCISSOR_TEST);
+    // Does not touch GL_SCISSOR_TEST - respects caller's scissor (overlay clip). Tile bake disables it.
     glDisable(GL_CULL_FACE);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -598,13 +598,14 @@ void GPURenderer::RenderNodeRects(const std::vector<GPUNodeData>& nodes,
     glBindVertexArray(0);
 }
 
-void GPURenderer::RenderParticleNodes(GLuint particleBuffer, int particleCount,
+void GPURenderer::RenderParticleNodes(GLuint particleBuffer, GLuint activeBuffer, int activeCount,
                                       ImVec2 cameraOffset, float cameraZoom,
                                       ImVec2 windowPos, ImVec2 viewportSize) {
-    if (!isSupported_ || particleBuffer == 0 || particleCount <= 0) return;
+    if (!isSupported_ || particleBuffer == 0 || activeBuffer == 0 || activeCount <= 0) return;
 
     glDisable(GL_DEPTH_TEST);
-    glDisable(GL_SCISSOR_TEST);
+    // NOTE: does not touch GL_SCISSOR_TEST - respects the caller's scissor (overlay clips to the
+    // Node Editor region). The tile-bake path explicitly disables scissor before its bakes.
     glDisable(GL_CULL_FACE);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -615,11 +616,12 @@ void GPURenderer::RenderParticleNodes(GLuint particleBuffer, int particleCount,
     glUniform2f(glGetUniformLocation(particleNodeProgram_, "windowPos"), windowPos.x, windowPos.y);
     glUniform2f(glGetUniformLocation(particleNodeProgram_, "viewportSize"), viewportSize.x, viewportSize.y);
 
-    // Particle SSBO is read by the vertex shader at binding 0.
+    // Particle SSBO @0; active-index list @1. The shader indexes particles via activeIdx[instance].
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, particleBuffer);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, activeBuffer);
 
     glBindVertexArray(particleNodeVAO_);
-    glDrawArraysInstanced(GL_TRIANGLES, 0, 6, (GLsizei)particleCount);  // 6 verts/quad, N instances
+    glDrawArraysInstanced(GL_TRIANGLES, 0, 6, (GLsizei)activeCount);  // 6 verts/quad, one per active node
     glBindVertexArray(0);
 }
 
@@ -814,7 +816,7 @@ void GPURenderer::RenderText(const std::vector<GPUCharData>& chars,
 
     // Set up OpenGL state
     glDisable(GL_DEPTH_TEST);
-    glDisable(GL_SCISSOR_TEST);
+    // Does not touch GL_SCISSOR_TEST - respects caller's scissor (overlay clip). Tile bake disables it.
     glDisable(GL_CULL_FACE);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);

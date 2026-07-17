@@ -1103,6 +1103,17 @@ namespace ImGui
 			const GraphData::Node* parent = dataModel->GetNode(parentId);
 			if (!parent) continue;
 
+			// Suppress the boundary while this subgraph's children are animating. The box is
+			// computed from the children's committed (home) positions, so during an expand/collapse
+			// animation it would sit at the destination while the children are still in flight - and
+			// it can't be hole-punched like the nodes. Skip it until the children settle (expand) /
+			// as soon as they start moving (collapse). Any animated child => this subgraph is in flux.
+			bool anyChildAnimated = false;
+			for (int childId : parent->childNodeIds) {
+				if (IsAnimated(childId)) { anyChildAnimated = true; break; }
+			}
+			if (anyChildAnimated) continue;
+
 			// Calculate bounding box of all children using ACTUAL RENDERED BOUNDS
 			ImVec2 min(FLT_MAX, FLT_MAX);
 			ImVec2 max(-FLT_MAX, -FLT_MAX);
