@@ -158,15 +158,21 @@ bool GPURenderer::Initialize() {
     }
 
     // Compile particle-node overlay shaders (reads positions from physics SSBO).
-    // Reuses node_render.frag; only the vertex stage differs.
+    // Uses its own frag (node_particle.frag) so a fading collapse child fades its border too,
+    // without altering the shared node_render.frag (baked nodes + subgraph boundary rect).
     {
         std::string partVertSrc = LoadShaderFile("shaders/node_particle.vert");
         if (partVertSrc.empty()) {
             printf("ERROR: Failed to load node_particle.vert\n");
             return false;
         }
+        std::string partFragSrc = LoadShaderFile("shaders/node_particle.frag");
+        if (partFragSrc.empty()) {
+            printf("ERROR: Failed to load node_particle.frag\n");
+            return false;
+        }
         GLuint partVert = CompileShader(GL_VERTEX_SHADER, partVertSrc.c_str());
-        GLuint partFrag = CompileShader(GL_FRAGMENT_SHADER, nodeFragSrc.c_str());
+        GLuint partFrag = CompileShader(GL_FRAGMENT_SHADER, partFragSrc.c_str());
         if (!partVert || !partFrag) {
             printf("ERROR: Failed to compile particle-node shaders\n");
             return false;

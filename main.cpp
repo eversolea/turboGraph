@@ -837,12 +837,24 @@ int main(int, char**)
                         }
                         std::vector<int> neighbors;
                         const float returnRadius = 1600.0f;
+                        const float displacedThresh = 5.0f;  // px from fixed home => needs to return
                         for (const auto& [id, pos] : layoutEngine->nodePositions_) {
                             if (id < 0) continue;
                             ImVec2 sz = layoutEngine->GetNodeSize(id);
                             float cx = pos.x + sz.x * 0.5f, cy = pos.y + sz.y * 0.5f;
                             float dx = cx - centroid.x, dy = cy - centroid.y;
-                            if (dx * dx + dy * dy <= returnRadius * returnRadius) {
+                            bool nearCentroid = (dx * dx + dy * dy <= returnRadius * returnRadius);
+
+                            // Also activate any node DISPLACED from its fixed home, however far from
+                            // the centroid - a directly-adjacent block gets shoved the farthest on
+                            // expand and could fall outside returnRadius, then get stranded (not
+                            // integrated) while its neighbors return. If it's off its slot, it must
+                            // participate so it can travel back.
+                            ImVec2 fh = physicsSim.GetFixedHome(id);
+                            float hdx = pos.x - fh.x, hdy = pos.y - fh.y;
+                            bool displaced = (hdx * hdx + hdy * hdy > displacedThresh * displacedThresh);
+
+                            if (nearCentroid || displaced) {
                                 activeSubset.push_back(id);
                                 neighbors.push_back(id);
                             }
@@ -1020,6 +1032,12 @@ int main(int, char**)
                         physicsParentId = -1;
                     }
 
+                    // Snap nodes that settled close to their fixed home exactly onto it - kills the
+                    // slow asymptotic tail AND stragglers that froze a bit off their Sugiyama slot
+                    // (the "one node standing out above the line"). Nodes genuinely displaced by the
+                    // expanded subgraph are far beyond the threshold and keep their pushed position.
+                    physicsSim.SnapSettledToHome(physicsSim.GetSnapDistance());
+
                     // Overwrite active node positions with the settled particle positions.
                     // (Children gained positions; neighbors may have shifted under pressure.)
                     physicsSim.ReadBackPositions(layoutEngine->nodePositions_);
@@ -1099,6 +1117,12 @@ int main(int, char**)
                 else if (physicsCollapsePending && physicsCollapsePhase == 2) {
                     physicsCollapsePending = false;
                     physicsCollapsePhase = 0;
+
+                    // Tiny cleanup: the firm return spring pulls neighbors home organically, but
+                    // pure SPH equilibrium can sit a few px short; snap those last px exactly onto
+                    // the slot. Nodes still crowded by another expanded subgraph are far beyond this
+                    // small threshold and stay pushed out (nested-correct).
+                    physicsSim.SnapSettledToHome(physicsSim.GetSnapDistance());
 
                     // Commit the fully-settled positions (neighbors + parent now at/near home).
                     physicsSim.ReadBackPositions(layoutEngine->nodePositions_);

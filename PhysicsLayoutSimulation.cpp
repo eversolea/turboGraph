@@ -20,6 +20,7 @@ PhysicsLayoutSimulation::~PhysicsLayoutSimulation() {
     if (particleBuffer_) glDeleteBuffers(1, &particleBuffer_);
     if (activeBuffer_)   glDeleteBuffers(1, &activeBuffer_);
     if (settleBuffer_)   glDeleteBuffers(1, &settleBuffer_);
+    if (wakeBuffer_)     glDeleteBuffers(1, &wakeBuffer_);
     if (densityProgram_) glDeleteProgram(densityProgram_);
     if (forceProgram_)   glDeleteProgram(forceProgram_);
 }
@@ -79,6 +80,7 @@ bool PhysicsLayoutSimulation::Initialize() {
     glGenBuffers(1, &settleBuffer_);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, settleBuffer_);
     glBufferData(GL_SHADER_STORAGE_BUFFER, sizeof(uint32_t), nullptr, GL_DYNAMIC_DRAW);
+    glGenBuffers(1, &wakeBuffer_);  // sized lazily in Step() to match particleCount_
 
     isSupported_ = true;
     printf("PhysicsLayoutSimulation: initialized\n");
@@ -233,6 +235,7 @@ void PhysicsLayoutSimulation::BeginTransition(const std::map<int, ImVec2>& homes
             p.vel       = old[oit->second].vel;
             p.home      = old[oit->second].home;
             p.homeScale = neighborHomeScale_;  // loose: yield to pressure
+            // flags already = PARTICLE_ACTIVE (no NO_COLLIDE): survivors collide as neighbors.
         } else {
             // Newcomer (freshly-expanded child): its home is the caller-provided mini-Sugiyama
             // slot, and it spawns AT the parent's collapsed slot with a small deterministic
@@ -240,6 +243,7 @@ void PhysicsLayoutSimulation::BeginTransition(const std::map<int, ImVec2>& homes
             // direction to push them apart toward their homes).
             p.home      = home;
             p.homeScale = childHomeScale_;  // firm: converge decisively to the subgraph slot
+            p.flags    |= PARTICLE_NO_COLLIDE;  // transient: spawns stacked at a point, opts out of collision
             fixedHomes_[id] = home;         // child's mini-Sugiyama slot is its fixed home
             uint32_t h = (uint32_t)(slot + 1) * 2654435761u;   // Knuth multiplicative hash
             float ang = (float)(h & 0xFFFF) / 65535.0f * 6.2831853f;
@@ -284,15 +288,21 @@ void PhysicsLayoutSimulation::BeginCollapse(const std::vector<int>& collapsedIds
     for (int slot = 0; slot < particleCount_; slot++) {
         int id = (slot < (int)idBySlot_.size()) ? idBySlot_[slot] : -1;
         if (collapsing.count(id)) {
-            // Child being collapsed: retarget its home to the parent centroid and pull firmly, so
-            // it rushes inward and piles up at the point. Removed once the sim settles.
-            particles[slot].home      = centroid;
+            // Child being collapsed: retarget its home so its CENTER converges on the centroid and
+            // pull firmly, so it rushes inward and piles up at the point. `home` is a top-left, so
+            // subtract halfSize - otherwise the child's top-left lands on the centroid and the pile
+            // sits half a node down-and-right of where the parent (drawn centered) reappears.
+            particles[slot].home      = ImVec2(centroid.x - particles[slot].halfSize.x,
+                                               centroid.y - particles[slot].halfSize.y);
             particles[slot].homeScale = collapseHomeScale_;
+            particles[slot].flags    |= PARTICLE_NO_COLLIDE;  // piling at a point: opt out of collision
+            particles[slot].flags    |= PARTICLE_FADING;      // fade out as it nears the centroid
         } else {
             // Everyone else (neighbors): re-enable a gentle home spring so they flow BACK toward
             // their fixed slots as the children's pressure fades, filling the vacated space.
             // (Their home is unchanged - still the fixed slot stored since seed/expand.)
             particles[slot].homeScale = neighborReturnScale_;
+            particles[slot].flags    &= ~PARTICLE_NO_COLLIDE;  // neighbors DO collide (no overlap)
         }
     }
 
@@ -387,6 +397,39 @@ ImVec2 PhysicsLayoutSimulation::GetFixedHome(int nodeId) const {
     return (it != fixedHomes_.end()) ? it->second : ImVec2(0.0f, 0.0f);
 }
 
+void PhysicsLayoutSimulation::SnapSettledToHome(float threshold) {
+    if (!isSupported_ || particleCount_ == 0) return;
+
+    std::vector<Particle> particles(particleCount_);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, particleBuffer_);
+    glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
+                       particleCount_ * sizeof(Particle), particles.data());
+
+    float t2 = threshold * threshold;
+    int snapped = 0;
+    for (int slot = 0; slot < particleCount_; slot++) {
+        int id = (slot < (int)idBySlot_.size()) ? idBySlot_[slot] : -1;
+        auto it = fixedHomes_.find(id);
+        if (it == fixedHomes_.end()) continue;
+
+        ImVec2 home = it->second;
+        float dx = particles[slot].pos.x - home.x;
+        float dy = particles[slot].pos.y - home.y;
+        if (dx * dx + dy * dy <= t2) {
+            // "Free" node near its slot: land it exactly on home. Nodes still displaced by an
+            // expanded subgraph are beyond the threshold and left alone (stay pushed out).
+            particles[slot].pos = home;
+            particles[slot].vel = ImVec2(0.0f, 0.0f);
+            snapped++;
+        }
+    }
+
+    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
+                    particleCount_ * sizeof(Particle), particles.data());
+    printf("PhysicsLayoutSimulation: snapped %d/%d particles to home (threshold=%.0f)\n",
+           snapped, particleCount_, threshold);
+}
+
 void PhysicsLayoutSimulation::ReadBackPositions(std::map<int, ImVec2>& outPositions) const {
     if (!isSupported_ || particleCount_ == 0) return;
 
@@ -404,6 +447,13 @@ void PhysicsLayoutSimulation::ReadBackPositions(std::map<int, ImVec2>& outPositi
 
 void PhysicsLayoutSimulation::UploadActive(const std::vector<uint32_t>& slots) {
     activeCount_ = (int)slots.size();
+
+    // Track which node ids are active (for wake-on-contact dedup).
+    activeIds_.clear();
+    for (uint32_t s : slots) {
+        if ((int)s < (int)idBySlot_.size()) activeIds_.insert(idBySlot_[s]);
+    }
+
     if (activeCount_ == 0) return;
 
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, activeBuffer_);
@@ -421,15 +471,29 @@ void PhysicsLayoutSimulation::Step(float dt) {
 
     GLuint groups = ((GLuint)activeCount_ + 255) / 256;
 
-    // Both passes read/write the same SSBOs (particles @0, active list @1, settle scratch @2).
+    // Passes read/write these SSBOs (particles @0, active list @1, settle scratch @2, wake @3).
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, particleBuffer_);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, activeBuffer_);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, settleBuffer_);
+    glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, wakeBuffer_);
 
     // Reset the max-displacement accumulator to 0 before this step's force pass writes it.
     uint32_t zero = 0u;
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, settleBuffer_);
     glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, sizeof(uint32_t), &zero);
+
+    // Ensure the wake buffer holds one uint per particle, cleared to 0 each step. The collision
+    // loop sets wake[j]=1 when an active particle overlaps particle j.
+    std::vector<uint32_t> wakeClear(particleCount_, 0u);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, wakeBuffer_);
+    if ((size_t)particleCount_ > wakeCapacity_) {
+        wakeCapacity_ = particleCount_;
+        glBufferData(GL_SHADER_STORAGE_BUFFER, particleCount_ * sizeof(uint32_t),
+                     wakeClear.data(), GL_DYNAMIC_DRAW);
+    } else {
+        glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, particleCount_ * sizeof(uint32_t),
+                        wakeClear.data());
+    }
 
     // Pass 1: density + pressure. Must complete globally before forces read densities.
     glUseProgram(densityProgram_);
@@ -444,6 +508,7 @@ void PhysicsLayoutSimulation::Step(float dt) {
     // Pass 2: pressure + viscosity + home spring, then integrate.
     glUseProgram(forceProgram_);
     glUniform1ui(glGetUniformLocation(forceProgram_, "numActive"),       (GLuint)activeCount_);
+    glUniform1ui(glGetUniformLocation(forceProgram_, "numParticles"),    (GLuint)particleCount_);
     glUniform1f (glGetUniformLocation(forceProgram_, "dt"),              dt);
     glUniform1f (glGetUniformLocation(forceProgram_, "smoothingRadius"), smoothingRadius_);
     glUniform1f (glGetUniformLocation(forceProgram_, "particleMass"),    particleMass_);
@@ -451,6 +516,8 @@ void PhysicsLayoutSimulation::Step(float dt) {
     glUniform2f (glGetUniformLocation(forceProgram_, "homeStiffness"),   homeStiffnessX_, homeStiffnessY_);
     glUniform1f (glGetUniformLocation(forceProgram_, "damping"),         damping_);
     glUniform1f (glGetUniformLocation(forceProgram_, "maxSpeed"),        maxSpeed_);
+    glUniform1f (glGetUniformLocation(forceProgram_, "collisionStrength"), collisionStrength_);
+    glUniform1f (glGetUniformLocation(forceProgram_, "maxHomeDistance"), maxHomeDistance_);
     glDispatchCompute(groups, 1, 1);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
@@ -473,6 +540,36 @@ void PhysicsLayoutSimulation::Step(float dt) {
         settled_ = true;  // safety cap
         printf("PhysicsLayoutSimulation: settle hit frame cap (%d) at maxDisp=%.2f\n",
                settleMaxFrames_, maxDisp);
+    }
+
+    // Wake-on-contact: read back the wake flags. Any particle flagged (overlapped by an active
+    // node) that isn't already active gets added to the active set, so it can move away next step.
+    // This propagates a shove outward one ring per frame. Keeps the sim awake while it's growing.
+    std::vector<uint32_t> wakeFlags(particleCount_);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, wakeBuffer_);
+    glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0, particleCount_ * sizeof(uint32_t), wakeFlags.data());
+
+    std::vector<int> newlyWoken;
+    for (int slot = 0; slot < particleCount_; slot++) {
+        if (wakeFlags[slot] == 0u) continue;
+        int id = (slot < (int)idBySlot_.size()) ? idBySlot_[slot] : -1;
+        if (id < 0) continue;
+        if (activeIds_.count(id)) continue;  // already active
+        newlyWoken.push_back(id);
+    }
+
+    if (!newlyWoken.empty()) {
+        // Rebuild the active set = current active ids + newly woken. Re-upload as slots.
+        for (int id : newlyWoken) activeIds_.insert(id);
+        std::vector<uint32_t> slots;
+        slots.reserve(activeIds_.size());
+        for (int id : activeIds_) {
+            int s = GetParticleSlot(id);
+            if (s >= 0) slots.push_back((uint32_t)s);
+        }
+        UploadActive(slots);      // refreshes activeCount_ + activeIds_
+        settled_ = false;         // set grew -> keep simulating
+        quietFrames_ = 0;
     }
 }
 

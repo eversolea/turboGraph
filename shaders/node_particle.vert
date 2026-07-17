@@ -35,6 +35,7 @@ out float vBorderWidth;
 out float vRounding;
 
 const uint PARTICLE_ACTIVE = 1u;
+const uint PARTICLE_FADING = 8u;   // collapsing child: alpha fades to 0 as it reaches its home
 
 void main() {
     Particle p = particles[gl_InstanceID];
@@ -43,6 +44,16 @@ void main() {
     if ((p.flags & PARTICLE_ACTIVE) == 0u) {
         gl_Position = vec4(2.0, 2.0, 2.0, 1.0);  // offscreen
         return;
+    }
+
+    // Fade factor for collapsing children: 1 when far from home, ramping to 0 over the last
+    // `fadeStart` px of the approach so they dissolve into the reappearing parent. Non-fading
+    // particles stay fully opaque.
+    float fade = 1.0;
+    if ((p.flags & PARTICLE_FADING) != 0u) {
+        const float fadeStart = 300.0;   // px from home at which fade-out begins
+        float dist = length(p.pos - p.home);
+        fade = clamp(dist / fadeStart, 0.0, 1.0);
     }
 
     // Quad corner (two triangles) from vertex id: 0,0 1,0 1,1 / 0,0 1,1 0,1
@@ -64,8 +75,8 @@ void main() {
 
     // Style (hardcoded for the skeleton; matches the CPU path's look closely enough).
     float titleH = min(nodeSize.y * 0.3, 18.0);
-    vColor          = vec4(0.30, 0.30, 0.30, 0.90);
-    vTitleBarColor  = vec4(0.50, 0.50, 0.50, 0.90);
+    vColor          = vec4(0.30, 0.30, 0.30, 0.90 * fade);
+    vTitleBarColor  = vec4(0.50, 0.50, 0.50, 0.90 * fade);
     vLocalPos       = corner;
     vPixelPos       = corner * nodeSize;   // frag SDF works in node-local pixels
     vNodeSize       = nodeSize;

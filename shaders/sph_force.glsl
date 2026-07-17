@@ -27,8 +27,14 @@ layout(std430, binding = 1) buffer ActiveBuffer   { uint activeIdx[];    };
 // Single-uint scratch for settle detection: max per-step displacement across active particles,
 // stored as float bits (monotonic for non-negative floats, so atomicMax on the bits works).
 layout(std430, binding = 2) buffer SettleBuffer   { uint maxDispBits;     };
+// Wake buffer (one uint per particle): the collision loop sets wake[j]=1 when an active particle
+// overlaps particle j. The CPU reads this back each step and adds flagged-but-inactive particles
+// to the active set, so an active node pushing into a resting node drags that node into the sim
+// too (push-chains propagate outward one frame at a time).
+layout(std430, binding = 3) buffer WakeBuffer     { uint wake[];          };
 
 uniform uint  numActive;
+uniform uint  numParticles;      // total particle count (collision scans ALL, not just active)
 uniform float dt;
 uniform float smoothingRadius;   // h, world pixels
 uniform float particleMass;
@@ -36,9 +42,13 @@ uniform float viscosity;
 uniform vec2  homeStiffness;     // (x, y) anisotropic spring constants
 uniform float damping;
 uniform float maxSpeed;          // velocity clamp (px/step) to keep it stable
+uniform float collisionStrength; // hard anti-overlap push per px of box overlap (0 = disabled)
+uniform float maxHomeDistance;   // hard cap on distance from fixed home (runaway safety rail)
 
-const uint PARTICLE_ACTIVE   = 1u;
-const uint PARTICLE_ANCHORED = 2u;
+const uint PARTICLE_ACTIVE     = 1u;
+const uint PARTICLE_ANCHORED   = 2u;
+const uint PARTICLE_NO_COLLIDE = 4u;
+const uint PARTICLE_FADING     = 8u;
 
 // spiky-shaped pressure gradient magnitude, dimensionless: (1 - q)^2, q = r/h.
 float wPressureGrad(float r, float h) {
@@ -66,7 +76,19 @@ void main() {
 
     vec2 fPressure  = vec2(0.0);
     vec2 fViscosity = vec2(0.0);
+    vec2 fCollision = vec2(0.0);
 
+    // Collision participation for THIS particle:
+    //  - collapsing children (FADING): exempt entirely - they pile onto the parent point.
+    //  - expanding children (NO_COLLIDE, not FADING): DO collide, but only with non-children
+    //    (handled per-pair below) - so they push/wake neighbors aside without blowing apart the
+    //    spawn stack.
+    //  - normal nodes: collide with everything except transient children.
+    bool iChild    = (p.flags & PARTICLE_NO_COLLIDE) != 0u;
+    bool iFading   = (p.flags & PARTICLE_FADING) != 0u;
+    bool iCollides = (collisionStrength > 0.0) && !iFading;
+
+    // SPH loop: pressure + viscosity, over the ACTIVE set only (density was computed there).
     for (uint b = 0u; b < numActive; b++) {
         uint j = activeIdx[b];
         if (j == i) continue;
@@ -88,6 +110,40 @@ void main() {
                       (pj.vel - p.vel) / pjDensity * wViscLap(r, h);
     }
 
+    // Collision loop: scans ALL particles (not just active), so an active node can push out of a
+    // resting INACTIVE node - and flag it (wake[j]=1) so the CPU adds it to the active set next
+    // step, letting the shove propagate. Push apart along the axis of least penetration.
+    if (iCollides) {
+        for (uint j = 0u; j < numParticles; j++) {
+            if (j == i) continue;
+            Particle pj = particles[j];
+            if ((pj.flags & PARTICLE_ACTIVE) == 0u) continue;      // removed slot
+            if ((pj.flags & PARTICLE_FADING) != 0u) continue;      // collapsing child: never collide
+
+            // Child-vs-child is skipped: an expanding child must not shove sibling children (that
+            // would blow apart the spawn stack), but it SHOULD push non-child neighbors aside.
+            bool jChild = (pj.flags & PARTICLE_NO_COLLIDE) != 0u;
+            if (iChild && jChild) continue;
+
+            vec2 diff = p.pos - pj.pos;
+            vec2 sep = abs(diff);                       // center-to-center on each axis
+            vec2 minGap = p.halfSize + pj.halfSize;     // touching distance per axis
+            vec2 overlap = minGap - sep;                // >0 on an axis => penetrating there
+            if (overlap.x > 0.0 && overlap.y > 0.0) {
+                // Separate along the least-penetrated axis (smallest push out of overlap).
+                if (overlap.x < overlap.y) {
+                    float s = (diff.x >= 0.0) ? 1.0 : -1.0;
+                    fCollision.x += collisionStrength * overlap.x * s;
+                } else {
+                    float s = (diff.y >= 0.0) ? 1.0 : -1.0;
+                    fCollision.y += collisionStrength * overlap.y * s;
+                }
+                // Wake the overlapped node so it joins the active set and can move away too.
+                wake[j] = 1u;
+            }
+        }
+    }
+
     // Anchored particles feed forces to neighbors but never integrate.
     if ((p.flags & PARTICLE_ANCHORED) != 0u) {
         p.vel = vec2(0.0);
@@ -101,7 +157,8 @@ void main() {
     vec2 fHome = -homeStiffness * p.homeScale * (p.pos - p.home);
 
     float invDensity = 1.0 / max(p.density, 0.0001);
-    vec2 accel = (fPressure + fViscosity) * invDensity + fHome;
+    // Collision is already an acceleration (per-px push), so it's NOT divided by density.
+    vec2 accel = (fPressure + fViscosity) * invDensity + fHome + fCollision;
 
     // Semi-implicit Euler.
     p.vel += accel * dt;
@@ -112,6 +169,19 @@ void main() {
 
     vec2 step = p.vel * dt;
     p.pos += step;
+
+    // Hard safety rail: clamp distance from fixed home. Catches SPH runaways (sustained one-way
+    // pressure from overlapping subgraphs launching a spring-less neighbor off to infinity). Pin
+    // to the max radius and kill outward velocity so it stops instead of drifting forever.
+    vec2 fromHome = p.pos - p.home;
+    float distHome = length(fromHome);
+    if (distHome > maxHomeDistance) {
+        vec2 n = fromHome / distHome;
+        p.pos = p.home + n * maxHomeDistance;
+        // Remove the outward component of velocity (keep any tangential coast).
+        float outward = dot(p.vel, n);
+        if (outward > 0.0) p.vel -= n * outward;
+    }
 
     particles[i] = p;
 

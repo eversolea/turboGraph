@@ -15,6 +15,7 @@
 #include <imgui.h>        // ImVec2
 #include <cstdint>
 #include <map>
+#include <set>
 #include <vector>
 
 // Per-particle GPU record (std430 layout; keep 16-byte aligned).
@@ -32,8 +33,12 @@ struct Particle {
 
 // flags bits
 enum ParticleFlag : uint32_t {
-    PARTICLE_ACTIVE   = 1u << 0,  // participates in sim + is rendered
-    PARTICLE_ANCHORED = 1u << 1,  // contributes forces to neighbors but never moves
+    PARTICLE_ACTIVE     = 1u << 0,  // participates in sim + is rendered
+    PARTICLE_ANCHORED   = 1u << 1,  // contributes forces to neighbors but never moves
+    PARTICLE_NO_COLLIDE = 1u << 2,  // transient child (expanding/collapsing): skip hard collision
+                                    // so it can spawn/pile at a point without being shoved apart
+    PARTICLE_FADING     = 1u << 3,  // collapsing child: fade its alpha out as it nears the centroid
+                                    // (smooth handoff to the reappearing parent)
 };
 
 class PhysicsLayoutSimulation {
@@ -106,6 +111,14 @@ public:
     // parent back into the sim so the NEXT expand sees it as a survivor, not a phantom newcomer).
     void AddParticleAtHome(int nodeId, ImVec2 home, ImVec2 size);
 
+    // Snap every particle within `threshold` px of its fixed home exactly onto that home (zeroing
+    // velocity). Nodes farther than `threshold` are left where they are - they're genuinely
+    // displaced by a still-expanded subgraph and must stay pushed out (nested-correct). Called on
+    // collapse settle so "free" nodes land precisely on their Sugiyama slots, which pure SPH
+    // equilibrium can't reach (residual neighbor pressure + a gentle return spring settle short).
+    void SnapSettledToHome(float threshold);
+    float GetSnapDistance() const { return snapDistance_; }
+
     // Each node's ORIGINAL fixed Sugiyama slot (all-collapsed layout), captured at seed time and
     // never overwritten by physics. The persistent source of truth for where a node springs back
     // to. Returns (0,0) if unknown.
@@ -146,12 +159,15 @@ private:
     GLuint particleBuffer_    = 0;  // SSBO binding 0: Particle[]
     GLuint activeBuffer_      = 0;  // SSBO binding 1: uint[] indices of the perturbed subset
     GLuint settleBuffer_      = 0;  // SSBO binding 2: single uint, max per-step displacement (float bits)
+    GLuint wakeBuffer_        = 0;  // SSBO binding 3: uint[] per particle, set when overlapped (wake-on-contact)
     GLuint densityProgram_    = 0;  // compute pass 1: density + pressure
     GLuint forceProgram_      = 0;  // compute pass 2: forces + integrate
     size_t particleCapacity_  = 0;  // allocated slots
+    size_t wakeCapacity_      = 0;  // allocated slots in wakeBuffer_
     int    particleCount_     = 0;  // active slots this seed
     int    activeCount_       = 0;  // size of the perturbed subset the sim integrates
     size_t activeCapacity_    = 0;  // allocated slots in activeBuffer_
+    std::set<int> activeIds_;       // node ids currently in the active set (for wake-on-contact dedup)
 
     // id <-> slot mapping (dense). nodeId -> slot index in the SSBO.
     std::map<int, int> slotById_;
@@ -172,7 +188,16 @@ private:
     // Per-particle home-spring multipliers (applied on top of the anisotropic base above):
     float childHomeScale_    = 2.5f;  // firm: children converge decisively to their subgraph slots
     float collapseHomeScale_ = 3.0f;  // firm: children rush inward to the parent centroid on collapse
-    float neighborReturnScale_ = 0.6f;// gentle: neighbors flow back toward home to fill vacated space
+    // Firm return spring on collapse: neighbors are actively PULLED home by the sim (must dominate
+    // residual SPH pressure, which otherwise shoves them farther out). This makes the homeward
+    // motion real/organic instead of a hover-then-teleport.
+    float neighborReturnScale_ = 2.5f;
+    // Snap-to-home radius: nodes within this of their fixed home land exactly on it at settle.
+    // Wide enough to (a) erase the slow asymptotic tail - we can freeze the sim early and snap the
+    // last stretch, and (b) catch stragglers that froze just off their Sugiyama slot. Still far
+    // smaller than the displacement a real expanded subgraph causes, so pushed-out nodes aren't
+    // wrongly yanked home (nested-correct).
+    float snapDistance_        = 120.0f;
     // Neighbors have NO home spring during expand: they're shoved aside by SPH pressure and stay
     // put (SPH force is zero beyond the smoothing radius, so damping coasts them to a stop). A
     // nonzero spring would tug them back as pressure fades -> the distracting "yank". Their fixed
@@ -180,8 +205,9 @@ private:
     // them back in.
     float neighborHomeScale_ = 0.0f;  // no spring on expand -> no yank, just make space
     float damping_         = 0.90f;   // per-step velocity damping (higher = calmer, less bounce)
-    float settleEpsilon_   = 0.5f;    // px: per-step max displacement below which a frame is "quiet"
-    int   settleQuietNeeded_ = 15;    // consecutive quiet frames required before we freeze
+    float settleEpsilon_   = 3.0f;    // px: freeze once per-step motion is small (not near-zero) -
+                                      // ends the slow asymptotic tail; the wide snap lands the rest
+    int   settleQuietNeeded_ = 8;     // consecutive quiet frames required before we freeze
     int   settleMaxFrames_   = 6000;  // hard safety cap on sim steps (with substepping, ~12s wall)
     float smoothingRadius_ = 600.0f;  // h: neighbor influence radius (~3-4 node widths)
     float particleMass_    = 1.0f;    // SPH mass
@@ -189,4 +215,11 @@ private:
     float restDensity_     = 1.0f;    // low target -> nodes keep repelling until well spread out
     float viscosity_       = 6.0f;    // velocity smoothing
     float maxSpeed_        = 4000.0f; // velocity clamp (px/sec) for stability
+    // Hard safety rail: no node may drift farther than this from its fixed home. Catches SPH
+    // runaways (e.g. a neighbor with no home spring sitting in sustained overlapping-subgraph
+    // pressure launching off in -Y). A node at the limit is pinned there with outward velocity
+    // killed, so it stops instead of drifting for 30s. Generous so legitimate spreading is unaffected.
+    float maxHomeDistance_ = 2500.0f;
+    float collisionStrength_ = 30.0f; // hard anti-overlap push (accel per px of box overlap);
+                                      // skipped for PARTICLE_NO_COLLIDE (transient children)
 };
