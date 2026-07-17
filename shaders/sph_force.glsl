@@ -89,7 +89,10 @@ void main() {
     bool iCollides = (collisionStrength > 0.0) && !iFading;
 
     // SPH loop: pressure + viscosity, over the ACTIVE set only (density was computed there).
-    for (uint b = 0u; b < numActive; b++) {
+    // SKIPPED for collapsing (fading) children: they're a transient pile converging to a point, not
+    // fluid - SPH pressure would spike as they bunch up and shove them apart, so they'd never pile
+    // onto the parent. They move under their home spring alone.
+    for (uint b = 0u; b < numActive && !iFading; b++) {
         uint j = activeIdx[b];
         if (j == i) continue;
 
@@ -151,10 +154,12 @@ void main() {
         return;
     }
 
-    // Anisotropic home spring: F = -k * (pos - home), stiff X / loose Y, scaled per-particle.
-    // homeScale is firm for freshly-spawned children (fast, decisive convergence to their slots)
-    // and loose for displaced neighbors (they yield to pressure instead of snapping back).
-    vec2 fHome = -homeStiffness * p.homeScale * (p.pos - p.home);
+    // Home spring: F = -k * (pos - home), scaled per-particle. Normally anisotropic (stiff X /
+    // loose Y) to preserve Sugiyama layers while making room vertically. But collapsing (fading)
+    // children must converge tightly onto a POINT, so they use an ISOTROPIC spring (stiff X on both
+    // axes) - otherwise the 4x-weaker Y lets them settle below the parent instead of on it.
+    vec2 k = iFading ? vec2(homeStiffness.x, homeStiffness.x) : homeStiffness;
+    vec2 fHome = -k * p.homeScale * (p.pos - p.home);
 
     float invDensity = 1.0 / max(p.density, 0.0001);
     // Collision is already an acceleration (per-px push), so it's NOT divided by density.
