@@ -36,6 +36,7 @@ GPURenderer::GPURenderer()
     , fontAtlasSDF_(0)
     , isSupported_(false)
     , maxEdges_(0)
+    , maxVertices_(0)
     , maxNodes_(0)
     , maxChars_(0)
     , maxCircles_(0)
@@ -214,9 +215,12 @@ bool GPURenderer::Initialize() {
     // Each point pair = 1 quad = 2 triangles = 6 vertices
     // Max vertices per edge: 112 * 6 = 672 vertices (vs 96 for single bezier)
     // Each vertex is 24 bytes (std430): [vec2 pos (8)][uint color (4)][4 byte padding][vec2 padding (8)]
-    size_t vertexCount = maxEdges_ * 112 * 6;  // 672 vertices per edge max
+    // Initial vertex capacity: a modest multiple of the initial edge count. Grown lazily from the
+    // ACTUAL tessellated total in RenderEdgesGPUBuild - NOT edges*672, which would demand tens of GB
+    // for a ~1M-edge graph and fail with GL out of memory.
+    maxVertices_ = maxEdges_ * 128;
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, edgeVertexBuffer_);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, vertexCount * 24, nullptr, GL_DYNAMIC_DRAW);  // 24 bytes per vertex
+    glBufferData(GL_SHADER_STORAGE_BUFFER, maxVertices_ * 24, nullptr, GL_DYNAMIC_DRAW);  // 24 bytes per vertex
 
     // Create VAO for edge rendering
     // Vertex format from compute shader with std430 layout:
@@ -431,9 +435,12 @@ void GPURenderer::RenderEdgesGPUBuild(const std::vector<GPUConnectionData>& conn
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, edgeDataBuffer_);
         glBufferData(GL_SHADER_STORAGE_BUFFER, maxEdges_ * sizeof(GPUEdgeData), nullptr, GL_DYNAMIC_DRAW);
 
-        size_t vertexCount = maxEdges_ * 16 * 2 * 3;
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, edgeVertexBuffer_);
-        glBufferData(GL_SHADER_STORAGE_BUFFER, vertexCount * 24, nullptr, GL_DYNAMIC_DRAW);
+        // Keep the per-edge vertex-offset buffer in lockstep with the edge capacity.
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, vertexOffsetBuffer_);
+        glBufferData(GL_SHADER_STORAGE_BUFFER, maxEdges_ * sizeof(uint32_t), nullptr, GL_DYNAMIC_DRAW);
+        // NOTE: the VERTEX buffer is grown separately below from the ACTUAL tessellated total, not here.
+        // Sizing it as maxEdges_*96 (the old code) SHRANK it below what a multi-segment edge needs, so
+        // the draw overran it -> GL_INVALID_OPERATION, latched and reported in RenderCircles.
     }
 
     // Calculate per-edge vertex counts and offsets (where each edge's verticies starts in buffer) - "Sparse Vertex Packing"
@@ -452,6 +459,14 @@ void GPURenderer::RenderEdgesGPUBuild(const std::vector<GPUConnectionData>& conn
         currentOffset += verticesForThisEdge;
     }
     uint32_t totalVertices = currentOffset;
+
+    // Grow the vertex buffer from the ACTUAL tessellated total (short/culled edges cost almost nothing).
+    // 2x overshoot so we don't reallocate every frame.
+    if (totalVertices > maxVertices_) {
+        maxVertices_ = (size_t)totalVertices * 2;
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, edgeVertexBuffer_);
+        glBufferData(GL_SHADER_STORAGE_BUFFER, maxVertices_ * 24, nullptr, GL_DYNAMIC_DRAW);  // 24 bytes/vertex
+    }
 
     // Upload connection data (positions + color/thickness)
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, connectionBuffer_);
@@ -801,7 +816,8 @@ void GPURenderer::RenderSubgraphBounds(const std::vector<ImRect>& bounds,
         GPUNodeData node;
         node.pos = rect.Min;
         node.size = rect.GetSize();
-        node.color = ImGui::ColorConvertFloat4ToU32(ImVec4(0.2f, 0.3f, 0.8f, 0.1f));  // Filled rect (low alpha)
+        // Filled rect (low alpha), pre-linearized (pow(c,2.2)) for the RGB565 tiles' linear store.
+        node.color = ImGui::ColorConvertFloat4ToU32(ImVec4(powf(0.2f, 2.2f), powf(0.3f, 2.2f), powf(0.8f, 2.2f), 0.1f));
         node.titleBarColor = outlineColor;  // Border color
         node.titleBarHeight = 0.0f;  // No title bar
         node.borderWidth = borderWidth;

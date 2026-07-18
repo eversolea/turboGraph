@@ -53,7 +53,7 @@ void TileCache::AllocateTile(Tile* tile) {
 
     // Configure texture
     glBindTexture(GL_TEXTURE_2D, tile->texture);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_SRGB8_ALPHA8, TILE_SIZE, TILE_SIZE, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB565, TILE_SIZE, TILE_SIZE, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, NULL);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
@@ -242,8 +242,10 @@ void TileCache::SetMemoryLimits(float maxOurProcessGB, float totalSystemRAM_GB) 
     maxOurProcessGB_ = maxOurProcessGB;
     totalSystemRAM_GB_ = totalSystemRAM_GB;
 
-    // Also set safeTileLimit as fallback (for non-Windows or if checks fail)
-    safeTileLimit_ = (int)(maxOurProcessGB / (268.0f / 1024.0f));
+    // Also set safeTileLimit as fallback (for non-Windows or if checks fail). Derive per-tile MB from
+    // the actual format (2 bytes/px for RGB565) so it tracks the format instead of a magic number.
+    const float tileMB = (TILE_SIZE * (float)TILE_SIZE * 2.0f) / (1024.0f * 1024.0f);
+    safeTileLimit_ = (int)(maxOurProcessGB / (tileMB / 1024.0f));
 
     printf("TileCache: Memory limits configured\n");
     printf("  Estimated max tiles: ~%d tiles\n", safeTileLimit_);

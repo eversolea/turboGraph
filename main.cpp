@@ -195,7 +195,7 @@ int CheckTileSafety(int width, int height, const char* context = "layout", stati
     }
 
     // Calculate tile memory: TILE_SIZE^2 pixels × 4 bytes (RGBA)
-    const float TILE_SIZE_GB = (TileCache::TILE_SIZE * TileCache::TILE_SIZE * 4.0f) / (1024.0f * 1024.0f * 1024.0f);
+    const float TILE_SIZE_GB = (TileCache::TILE_SIZE * TileCache::TILE_SIZE * 2.0f) / (1024.0f * 1024.0f * 1024.0f);  // 2 bytes/px (RGB565)
 
     int tilesX = width / TileCache::TILE_SIZE;
     int tilesY = height / TileCache::TILE_SIZE;
@@ -419,7 +419,7 @@ int main(int, char**)
                 50.0f,   // horizontalSpacing (used for layerSpacing = 2x)
                 50.0f    // verticalSpacing (gap between nodes in same layer)
             );
-            //layoutEngine->SetNodesPerRow(447); //For Grid
+            layoutEngine->SetNodesPerRow(447); //For Grid
 
             // Choose layout algorithm:
             layoutEngine->ComputeLayout(*dataModel);          // Grid layout (simple, fast)
@@ -542,6 +542,9 @@ int main(int, char**)
         // Render dirty tiles
         if (anyTilesDirty) {
             ImVec4 bg = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
+            // Pre-linearize the tile clear color to match the linearized node/edge colors (RGB565 tiles
+            // store linear, so nodes would darken against a still-bright background otherwise).
+            bg = ImVec4(powf(bg.x, 2.2f), powf(bg.y, 2.2f), powf(bg.z, 2.2f), bg.w);
 
             // PROFILING: time the entire dirty-tile render loop
             auto profLoopStart = std::chrono::high_resolution_clock::now();
@@ -778,10 +781,19 @@ int main(int, char**)
 
             // Select node (Left mouse click)
             if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                // A shift-clicked EXPANDABLE parent node takes precedence over collapsing a subgraph
+                // boundary it happens to sit inside. Without this, clicking a collapsed parent that
+                // overlaps an expanded subgraph's boundary would collapse that subgraph instead of
+                // expanding the parent you actually clicked. Only fall through to boundary-collapse
+                // when the click did NOT land on an expandable node.
+                ImGui::NodeView* shiftHitNode =
+                    ImGui::GetIO().KeyShift ? graphView.GetNodeAt(mouseWorld) : nullptr;
+                bool shiftClickedExpandable = shiftHitNode && shiftHitNode->isExpandable;
+
                 // First check if Shift+clicked on subgraph boundary (to collapse)
                 int expandedSubgraphId = graphView.GetExpandedSubgraphAt(mouseWorld);
 
-                if (expandedSubgraphId != -1 && ImGui::GetIO().KeyShift) {
+                if (expandedSubgraphId != -1 && ImGui::GetIO().KeyShift && !shiftClickedExpandable) {
                     // Clicked on subgraph boundary - collapse it
                     
                     //TODO AUSTIN: Don't take snapshot of all nodes (up to 200k!) into oldPositions. Just store the nodes that have collpased, pluse the reappearing parent node. These are the nodes that matter for Getchangedreigons
@@ -931,7 +943,7 @@ int main(int, char**)
         int visibleTileCount = tileCache.GetVisibleTiles(cameraOffset, cameraZoom,
                                                          nodeEditorSize, worldSize).size();
         ImGui::Text("Tiles: %d visible, %d allocated", visibleTileCount, allocatedTiles);
-        ImGui::Text("Memory: ~%.1f GB", allocatedTiles * 268.0f / 1024.0f);
+        ImGui::Text("Memory: ~%.1f GB", allocatedTiles * 134.0f / 1024.0f);  // ~134MB/tile at RGB565 (was 268 at RGBA8)
 
         ImGui::End();
 

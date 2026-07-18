@@ -24,7 +24,7 @@ struct Tile {
 // TileCache manages a sparse grid of rendered tiles for the node graph
 class TileCache {
 public:
-    static const int TILE_SIZE = 8192;  // Fixed tile dimensions (8192x8192 = 256MB per tile)
+    static const int TILE_SIZE = 8192;  // Fixed tile dimensions (8192x8192 = ~128MB/tile at RGB565, 2 bytes/px)
     static int MAX_CACHED_TILES;  // Dynamic limit based on RAM (set at startup)  
 
     TileCache();

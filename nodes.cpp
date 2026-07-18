@@ -8,6 +8,12 @@
 
 namespace ImGui
 {
+    // Pre-linearize a tile-baked color (pow(c,2.2)) to compensate for RGB565's linear (non-sRGB) store.
+    // Alpha is left alone. Apply only to colors baked into tiles.
+    static inline ImVec4 LinearizeForTile(const ImVec4& c) {
+        return ImVec4(powf(c.x, 2.2f), powf(c.y, 2.2f), powf(c.z, 2.2f), c.w);
+    }
+
     template<int n>
     struct BezierWeights
     {
@@ -781,11 +787,11 @@ namespace ImGui
 			nodeData.pos = node->area_node_.Min;
 			nodeData.size = node->area_node_.GetSize();
 
-			// Node body color (dark gray)
-			nodeData.color = ImGui::ColorConvertFloat4ToU32(ImVec4(0.3f, 0.3f, 0.3f, 0.9f));
+			// Node body color (dark gray). Linearized for the RGB565 tiles (see LinearizeForTile).
+			nodeData.color = ImGui::ColorConvertFloat4ToU32(LinearizeForTile(ImVec4(0.3f, 0.3f, 0.3f, 0.9f)));
 
 			// Title bar color (lighter gray, matching ImGui style)
-			nodeData.titleBarColor = ImGui::ColorConvertFloat4ToU32(ImVec4(0.5f, 0.5f, 0.5f, 0.9f));
+			nodeData.titleBarColor = ImGui::ColorConvertFloat4ToU32(LinearizeForTile(ImVec4(0.5f, 0.5f, 0.5f, 0.9f)));
 
 			// Title bar height (same calculation as ImGui: title_height_ = ImGuiNodesTitleHight * area_name_.GetHeight())
 			nodeData.titleBarHeight = node->title_height_;
@@ -953,8 +959,11 @@ namespace ImGui
 
 			for (int childId : parent->childNodeIds) {
 				// Use actual rendered bounds from nodeViewCache, not LayoutEngine
-				// (LayoutEngine uses fixed height, but rendered nodes vary by input/output count)
-				NodeView* childNode = nodeViewCache_[childId];
+				// (LayoutEngine uses fixed height, but rendered nodes vary by input/output count).
+				// Use find(), NOT operator[] - the latter inserts a null entry for an uncached child,
+				// which later crashes when other code dereferences it.
+				auto cvit = nodeViewCache_.find(childId);
+				NodeView* childNode = (cvit != nodeViewCache_.end()) ? cvit->second : nullptr;
 				if (childNode && childNode->area_node_.GetWidth() > 0) {
 					min.x = ImMin(min.x, childNode->area_node_.Min.x);
 					min.y = ImMin(min.y, childNode->area_node_.Min.y);
@@ -981,7 +990,7 @@ namespace ImGui
 
 		// Render subgraph bounds (if any)
 		if (!subgraphBounds.empty()) {
-			ImU32 outlineColor = ImGui::ColorConvertFloat4ToU32(ImVec4(0.2f, 0.3f, 0.8f, 0.6f));
+			ImU32 outlineColor = ImGui::ColorConvertFloat4ToU32(LinearizeForTile(ImVec4(0.2f, 0.3f, 0.8f, 0.6f)));
 			gpuRenderer_->RenderSubgraphBounds(subgraphBounds, culling_rect_, world_shift_, scale_,
 			                                    outlineColor, 3.0f / scale_);
 		}
@@ -1039,7 +1048,7 @@ NodeView* GraphView::GetNodeAt(ImVec2 worldPos)
 	for (auto it = nodeViewCache_.rbegin(); it != nodeViewCache_.rend(); ++it)
 	{
 		NodeView* node = it->second;
-		if (node->area_node_.Contains(worldPos))
+		if (node && node->area_node_.Contains(worldPos))  // guard: cache may hold a null entry
 		{
 			return node;
 		}
