@@ -577,6 +577,114 @@ namespace ImGui
 		ImGui::PopStyleVar();
 	}
 
+	// Recompute one cached edge's polyline + bounding box from the current node/connector positions,
+	// using the resolved ids/ports already stored on the entry (no expand/collapse substitution).
+	void GraphView::ResolveCachedEdge(int index)
+	{
+		CachedEdge& e = edgeCache_[index];
+		std::vector<ImVec2> routePoints = layoutEngine->GetEdgeRoutePoints(e.srcNodeId, e.dstNodeId);
+		if (routePoints.size() < 2) { e.conn.numPoints = 0; return; }
+
+		// Snap endpoints to the live port connector positions read from the node views.
+		auto sit = nodeViewCache_.find(e.srcNodeId);
+		if (sit != nodeViewCache_.end() && sit->second &&
+		    e.srcPort >= 0 && e.srcPort < (int)sit->second->outputs_.size() && sit->second->outputs_[e.srcPort])
+			routePoints[0] = sit->second->outputs_[e.srcPort]->pos_;
+		auto dit = nodeViewCache_.find(e.dstNodeId);
+		if (dit != nodeViewCache_.end() && dit->second &&
+		    e.dstPort >= 0 && e.dstPort < (int)dit->second->inputs_.size() && dit->second->inputs_[e.dstPort])
+			routePoints.back() = dit->second->inputs_[e.dstPort]->pos_;
+
+		// Route bounding box, padded for the ~50px control-point offset the GPU adds when curving.
+		ImVec2 bbMin = routePoints[0], bbMax = routePoints[0];
+		for (const ImVec2& p : routePoints) {
+			bbMin.x = ImMin(bbMin.x, p.x); bbMin.y = ImMin(bbMin.y, p.y);
+			bbMax.x = ImMax(bbMax.x, p.x); bbMax.y = ImMax(bbMax.y, p.y);
+		}
+		const float edgeCullMargin = 64.0f;
+		e.bbMin = ImVec2(bbMin.x - edgeCullMargin, bbMin.y - edgeCullMargin);
+		e.bbMax = ImVec2(bbMax.x + edgeCullMargin, bbMax.y + edgeCullMargin);
+
+		// Pack the polyline (up to 8 control points) into the GPU connection record.
+		GPUConnectionData& gpuConn = e.conn;
+		gpuConn = GPUConnectionData{};
+		size_t numPointsToCopy = (routePoints.size() <= 8) ? routePoints.size() : 8;
+		for (size_t i = 0; i < numPointsToCopy; i++)
+			gpuConn.controlPoints[i] = routePoints[i];
+		gpuConn.numPoints = static_cast<uint32_t>(numPointsToCopy);
+		gpuConn.color = ImGui::ColorConvertFloat4ToU32(ImVec4(1.0f, 1.0f, 1.0f, 1.0f));  // White
+		gpuConn.thickness = 2.0f;  // world-space width
+	}
+
+	// Resolve every connection to world-space edge geometry once, and index edges by endpoint node so a
+	// moved node's edges can be updated without rebuilding the whole set. Requires the node-view cache to
+	// be populated for all active nodes (RenderToTile ensures this before calling).
+	void GraphView::BuildEdgeCache()
+	{
+		edgeCache_.clear();
+		edgeIndexByNode_.clear();
+		edgeCache_.reserve(dataModel->GetConnections().size());
+
+		// Endpoints are read from node views; ensure every active node has one (the per-tile loop only
+		// syncs on-tile nodes). This runs only on a topology change, so the full pass is acceptable.
+		if (!activeNodesCacheValid_) {
+			activeNodesCache_ = layoutEngine->GetActiveNodes(*dataModel);
+			activeNodesCacheValid_ = true;
+		}
+		for (const GraphData::Node* dataNode : activeNodesCache_) {
+			if (layoutEngine->HasNodePosition(dataNode->id))
+				GetNodeView(*dataNode, layoutEngine->GetNodePosition(dataNode->id));
+		}
+
+		for (const auto& conn : dataModel->GetConnections()) {
+			int srcNodeId = conn.sourceNodeId;
+			int dstNodeId = conn.targetNodeId;
+			int srcPort = conn.sourcePortIndex;
+			int dstPort = conn.targetPortIndex;
+
+			// Substitute an expanded parent's port with the child that carries it.
+			if (layoutEngine->IsExpanded(srcNodeId)) {
+				const GraphData::Node* child = dataModel->FindChildProvidingOutputPort(srcNodeId, conn.sourcePortIndex);
+				if (child) {
+					srcNodeId = child->id;
+					srcPort = dataModel->FindChildPortIndex(child->parentOutputPortMap, conn.sourcePortIndex);
+				} else continue;
+			}
+			if (layoutEngine->IsExpanded(dstNodeId)) {
+				const GraphData::Node* child = dataModel->FindChildAcceptingInputPort(dstNodeId, conn.targetPortIndex);
+				if (child) {
+					dstNodeId = child->id;
+					dstPort = dataModel->FindChildPortIndex(child->parentInputPortMap, conn.targetPortIndex);
+				} else continue;
+			}
+
+			int index = (int)edgeCache_.size();
+			CachedEdge e;
+			e.srcNodeId = srcNodeId; e.dstNodeId = dstNodeId;
+			e.srcPort = srcPort;     e.dstPort = dstPort;
+			edgeCache_.push_back(e);
+			ResolveCachedEdge(index);
+			if (edgeCache_[index].conn.numPoints < 2) { edgeCache_.pop_back(); continue; }  // unroutable
+
+			edgeIndexByNode_[srcNodeId].push_back(index);
+			if (dstNodeId != srcNodeId) edgeIndexByNode_[dstNodeId].push_back(index);
+		}
+	}
+
+	// Update only the cached edges touching the given nodes (e.g. after a drag), so their endpoints
+	// follow without re-resolving the whole graph. No-op if the cache isn't built yet.
+	void GraphView::RefreshEdgesForNodes(const std::vector<int>& movedNodeIds)
+	{
+		if (!edgeCacheValid_ || edgeCache_.empty()) return;
+		std::set<int> toUpdate;
+		for (int nodeId : movedNodeIds) {
+			auto it = edgeIndexByNode_.find(nodeId);
+			if (it == edgeIndexByNode_.end()) continue;
+			for (int idx : it->second) toUpdate.insert(idx);
+		}
+		for (int idx : toUpdate) ResolveCachedEdge(idx);
+	}
+
 	////////////////////////////////////////////////////////////////////////////////
 	// High-level rendering methods
 	////////////////////////////////////////////////////////////////////////////////
@@ -636,167 +744,47 @@ namespace ImGui
 		// CPU does: quick bbox culling to filter connections
 		// GPU does: control point calc, precise culling, tessellation, rendering
 
-		std::vector<GPUConnectionData> gpuConnections;
-		gpuConnections.reserve(nodes_connections_.size() * 10);  // Reserve more for dummy node segments
-
 		bool use_culling = (culling_rect_.GetWidth() > 0.0f && culling_rect_.GetHeight() > 0.0f);
 
-		// Build lookup maps for port positions
-		// Key: (nodeId, portIndex) -> connector position
-		std::map<std::pair<int, int>, ImVec2> outputPortPositions;  // Output ports
-		std::map<std::pair<int, int>, ImVec2> inputPortPositions;   // Input ports
-
-		for (const auto& pair : nodeViewCache_) {
-			int nodeId = pair.first;
-			NodeView* nodeView = pair.second;
-			if (nodeView != nullptr) {
-				// Store output port positions
-				for (int i = 0; i < nodeView->outputs_.size(); i++) {
-					if (nodeView->outputs_[i] != nullptr) {
-						outputPortPositions[{nodeId, i}] = nodeView->outputs_[i]->pos_;
-					}
-				}
-				// Store input port positions
-				for (int i = 0; i < nodeView->inputs_.size(); i++) {
-					if (nodeView->inputs_[i] != nullptr) {
-						inputPortPositions[{nodeId, i}] = nodeView->inputs_[i]->pos_;
-					}
-				}
-			}
+		// Resolve the whole graph's edge geometry once; each tile then culls from it. A moved node's
+		// edges are patched in place (see RefreshEdgesForNodes) so this full build only runs on a
+		// topology change.
+		if (!edgeCacheValid_) {
+			BuildEdgeCache();
+			edgeCacheValid_ = true;
 		}
 
-		// Iterate dataModel connections to get node IDs
-		for (const auto& conn : dataModel->GetConnections()) {
-			int srcNodeId = conn.sourceNodeId;
-			int dstNodeId = conn.targetNodeId;
-			int srcPort = conn.sourcePortIndex;
-			int dstPort = conn.targetPortIndex;
+		// Collect the edges + endpoint circles that overlap this tile.
+		std::vector<GPUConnectionData> gpuConnections;
+		std::vector<GPUCircleData> gpuCircles;
+		gpuConnections.reserve(edgeCache_.size());
+		gpuCircles.reserve(edgeCache_.size() * 2);
+		const float dotRadius = (ImGuiNodesConnectorDotDiameter * 0.5f) * 19.0f;
 
-			// Handle expand/collapse substitution (same as cached connections)
-			if (layoutEngine->IsExpanded(srcNodeId)) {
-				const GraphData::Node* child = dataModel->FindChildProvidingOutputPort(srcNodeId, conn.sourcePortIndex);
-				if (child) {
-					srcNodeId = child->id;
-					srcPort = dataModel->FindChildPortIndex(child->parentOutputPortMap, conn.sourcePortIndex);
-				} else continue;  // Skip if no active child
-			}
-			if (layoutEngine->IsExpanded(dstNodeId)) {
-				const GraphData::Node* child = dataModel->FindChildAcceptingInputPort(dstNodeId, conn.targetPortIndex);
-				if (child) {
-					dstNodeId = child->id;
-					dstPort = dataModel->FindChildPortIndex(child->parentInputPortMap, conn.targetPortIndex);
-				} else continue;  // Skip if no active child
-			}
+		for (const CachedEdge& e : edgeCache_) {
+			if (e.conn.numPoints < 2) continue;
+			if (use_culling && !culling_rect_.Overlaps(ImRect(e.bbMin, e.bbMax)))
+				continue;
 
-			// Get edge route through dummy nodes (returns node centers)
-			std::vector<ImVec2> routePoints = layoutEngine->GetEdgeRoutePoints(srcNodeId, dstNodeId);
+			gpuConnections.push_back(e.conn);
 
-			if (routePoints.size() < 2) continue;  // Need at least 2 points
+			GPUCircleData startCircle{};
+			startCircle.center = e.conn.controlPoints[0];
+			startCircle.radius = dotRadius;
+			startCircle.color = e.conn.color;
+			gpuCircles.push_back(startCircle);
 
-			// Replace first point with actual output port position
-			auto srcPortIt = outputPortPositions.find({srcNodeId, srcPort});
-			if (srcPortIt != outputPortPositions.end()) {
-				routePoints[0] = srcPortIt->second;
-			}
-
-			// Replace last point with actual input port position
-			auto dstPortIt = inputPortPositions.find({dstNodeId, dstPort});
-			if (dstPortIt != inputPortPositions.end()) {
-				routePoints.back() = dstPortIt->second;
-			}
-
-			// Cull edges whose route bounding box doesn't overlap this tile, so each tile only builds
-			// the edges that can appear in it. The margin covers the ~50px control-point offset the
-			// GPU adds when curving the polyline.
-			if (use_culling) {
-				ImVec2 bbMin = routePoints[0], bbMax = routePoints[0];
-				for (const ImVec2& p : routePoints) {
-					bbMin.x = ImMin(bbMin.x, p.x); bbMin.y = ImMin(bbMin.y, p.y);
-					bbMax.x = ImMax(bbMax.x, p.x); bbMax.y = ImMax(bbMax.y, p.y);
-				}
-				const float edgeCullMargin = 64.0f;
-				bbMin.x -= edgeCullMargin; bbMin.y -= edgeCullMargin;
-				bbMax.x += edgeCullMargin; bbMax.y += edgeCullMargin;
-				if (!culling_rect_.Overlaps(ImRect(bbMin, bbMax)))
-					continue;
-			}
-
-			// Default color (check cached connections for hover state)
-			ImU32 color = ImGui::ColorConvertFloat4ToU32(ImVec4(1.0f, 1.0f, 1.0f, 1.0f));  // White
-
-			// TODO: Look up hover state from nodes_connections_ if needed
-			// For now, all edges are white (hover detection would require matching by node IDs)
-
-			// Create GPU connection with full polyline (for Catmull-Rom spline)
-			GPUConnectionData gpuConn = {};
-
-			// Copy control points (up to 8 max)
-			size_t numPointsToCopy = (routePoints.size() <= 8) ? routePoints.size() : 8;
-
-			// Safety check: routePoints should always be >= 2 (source port + dest port minimum)
-			if (numPointsToCopy < 2) {
-				continue;  // Skip invalid edge
-			}
-
-			for (size_t i = 0; i < numPointsToCopy; i++) {
-				gpuConn.controlPoints[i] = routePoints[i];
-			}
-
-			gpuConn.numPoints = static_cast<uint32_t>(numPointsToCopy);
-			gpuConn.color = color;
-			gpuConn.thickness = 2.0f / scale_;
-
-			gpuConnections.push_back(gpuConn);
+			GPUCircleData endCircle{};
+			endCircle.center = e.conn.controlPoints[e.conn.numPoints - 1];
+			endCircle.radius = dotRadius;
+			endCircle.color = e.conn.color;
+			gpuCircles.push_back(endCircle);
 		}
 
 		// Render edges (GPU builds everything!)
 		if (!gpuConnections.empty()) {
 			int edgeMode = layoutEngine->GetEdgeRenderMode();
 			gpuRenderer_->RenderEdgesGPUBuild(gpuConnections, culling_rect_, world_shift_, scale_, edgeMode);
-		}
-
-		// Build circle endpoint data from edges
-		std::vector<GPUCircleData> gpuCircles;
-		gpuCircles.reserve(gpuConnections.size() * 2);  // 2 circles per edge (start + end)
-
-		for (const auto& conn : gpuConnections) {
-			// Calculate circle radius to match ImGui's connector dot size
-			float dotRadius = (ImGuiNodesConnectorDotDiameter * 0.5f) * 19.0f;
-
-			// Start point circle (first control point)
-			GPUCircleData startCircle;
-			startCircle.center = conn.controlPoints[0];
-			startCircle.radius = dotRadius;
-			startCircle.color = conn.color;
-			startCircle.padding[0] = 0.0f;
-			startCircle.padding[1] = 0.0f;
-			gpuCircles.push_back(startCircle);
-
-			// End point circle (last control point)
-			GPUCircleData endCircle;
-			endCircle.center = conn.controlPoints[conn.numPoints - 1];
-			endCircle.radius = dotRadius;
-			endCircle.color = conn.color;
-			endCircle.padding[0] = 0.0f;
-			endCircle.padding[1] = 0.0f;
-			gpuCircles.push_back(endCircle);
-		}
-
-		// DEBUG: Print first circle data (once)
-		static bool printedCircles = false;
-		if (!printedCircles && !gpuCircles.empty()) {
-			printf("DEBUG: Rendering %zu circles\n", gpuCircles.size());
-			for (int i = 0; i < 3 && i < gpuCircles.size(); i++) {
-				const GPUCircleData& c = gpuCircles[i];
-				// Decode color bytes (ABGR format)
-				unsigned char r = (c.color >> 0) & 0xFF;
-				unsigned char g = (c.color >> 8) & 0xFF;
-				unsigned char b = (c.color >> 16) & 0xFF;
-				unsigned char a = (c.color >> 24) & 0xFF;
-				printf("  Circle %d: center=(%.1f,%.1f) radius=%.1f color=0x%08X (R=%u G=%u B=%u A=%u)\n",
-				       i, c.center.x, c.center.y, c.radius, c.color, r, g, b, a);
-			}
-			printedCircles = true;
 		}
 
 		// Convert nodes to GPU format

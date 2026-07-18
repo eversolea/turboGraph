@@ -406,9 +406,9 @@ int main(int, char**)
 
             // Step 1: Create data model (simulated backend)
             dataModel = new GraphData::DataModel();
-            dataModel->CreateNodesGrid(200000);  // 1000 nodes, 33 per row
+            //dataModel->CreateNodesGrid(200000);  // 1000 nodes, 33 per row
             //dataModel->CreateTestHierarchy();  // Simple test: 3 roots + 4 children
-            //dataModel->CreateLargeTestHierarchy();  // Larger test: 900 nodes, CNN+Transformer+FPN
+            dataModel->CreateLargeTestHierarchy();  // Larger test: 900 nodes, CNN+Transformer+FPN
             //dataModel->CreateLargeWideTestHierarchy();  // Wide test: ~1000 nodes, 10-15 per layer
 
             // Step 2: Create layout engine and compute positions
@@ -422,8 +422,8 @@ int main(int, char**)
             layoutEngine->SetNodesPerRow(447); //For Grid
 
             // Choose layout algorithm:
-            layoutEngine->ComputeLayout(*dataModel);          // Grid layout (simple, fast)
-            //layoutEngine->ComputeLayoutLayered(*dataModel);  // Layered layout (hierarchical, reduces crossings)
+            //layoutEngine->ComputeLayout(*dataModel);          // Grid layout (simple, fast)
+            layoutEngine->ComputeLayoutLayered(*dataModel);  // Layered layout (hierarchical, reduces crossings)
             layoutEngine->SetEdgeRenderMode(0);
 
             // Step 3: Set Architecture pointers
@@ -834,6 +834,7 @@ int main(int, char**)
                     // Note: collapsed parent node will be recreated when it becomes active again
                     graphView.connectionCacheValid_ = false;
                     graphView.activeNodesCacheValid_ = false;
+                    graphView.edgeCacheValid_ = false;
 
                     //Trigger re-render
                     nodesDirty = true;
@@ -882,6 +883,7 @@ int main(int, char**)
                             // Note: children will be created fresh when GetNodeView is called for them
                             graphView.connectionCacheValid_ = false;
                             graphView.activeNodesCacheValid_ = false;
+                            graphView.edgeCacheValid_ = false;
 
                             //Trigger re-render
                             nodesDirty = true;
@@ -917,6 +919,15 @@ int main(int, char**)
                 }
 
                 graphView.DragSelectedNodes(mouseDelta);
+
+                // Update only the moved nodes' cached edges so their endpoints follow the drag without
+                // re-resolving the whole graph.
+                {
+                    std::vector<int> movedIds;
+                    movedIds.reserve(oldPositions.size());
+                    for (const auto& [id, oldPos] : oldPositions) movedIds.push_back(id);
+                    graphView.RefreshEdgesForNodes(movedIds);
+                }
 
                 // Mark tiles dirty that contain moved nodes + their edges (not all visible tiles!)
                 std::vector<ImRect> changedRegions = layoutEngine->GetChangedRegions(oldPositions, dataModel->GetConnections());

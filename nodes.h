@@ -8,6 +8,7 @@
 #include <unordered_map>
 #include "DataModel.h"
 #include "LayoutEngine.h"
+#include "GPURenderer.h"  // GPUConnectionData is stored by value in the edge cache below
 
 // Forward declarations
 struct Tile;
@@ -573,6 +574,22 @@ namespace ImGui
 		// The list is the same for every tile in a bake pass, so it's computed once and reused.
 		std::vector<const GraphData::Node*> activeNodesCache_;
 		bool activeNodesCacheValid_ = false;
+
+		// Fully resolved world-space edge geometry for the whole graph, built once and reused across
+		// tiles (each tile culls from it). Rebuilt when topology changes; individual entries are updated
+		// in place when a node moves so a drag doesn't re-resolve every edge.
+		struct CachedEdge {
+			GPUConnectionData conn;    // ready-to-upload polyline (world space)
+			ImVec2 bbMin, bbMax;       // route bounding box, padded for the tile-overlap cull
+			int srcNodeId, dstNodeId;  // resolved (post-substitution) endpoint node ids
+			int srcPort, dstPort;      // resolved endpoint port indices
+		};
+		std::vector<CachedEdge> edgeCache_;
+		std::map<int, std::vector<int>> edgeIndexByNode_;  // node id -> indices into edgeCache_
+		bool edgeCacheValid_ = false;
+		void BuildEdgeCache();                 // full rebuild of edgeCache_ + edgeIndexByNode_
+		void ResolveCachedEdge(int index);     // recompute one edge's polyline + bbox from current positions
+		void RefreshEdgesForNodes(const std::vector<int>& movedNodeIds);  // update edges touching moved nodes
 
 		// Retrieves cached NodeView for the given nodeID, or creates and caches it if not found
 		NodeView* GetNodeView(const GraphData::Node& dataNode, ImVec2 position);
