@@ -21,6 +21,12 @@ public:
 
     // Expand/collapse state (view state, not data)
     std::set<int> expandedNodes_;  // Set of node IDs that are currently expanded
+    // Expansion order: most-recently-expanded parent is at the BACK. Used as z-order for
+    // intersecting subgraph boundaries (topmost = last expanded). Kept in sync with expandedNodes_.
+    std::vector<int> expandOrder_;
+
+    // Z-order rank of an expanded parent (higher = more recently expanded = on top). -1 if not expanded.
+    int GetExpandOrder(int nodeId) const;
 
     // Edge rendering mode (controls curve type through dummy nodes)
     // 0=BezierDirect, 1=PolylineDummy, 2=CatmullRomDummy (default), 3=BezierChain

@@ -902,21 +902,34 @@ LayoutEngine::LayoutResult LayoutEngine::LayoutSubgraph(const GraphData::DataMod
 void LayoutEngine::ToggleExpand(int nodeId) {
     if (expandedNodes_.count(nodeId)) {
         expandedNodes_.erase(nodeId);
+        expandOrder_.erase(std::remove(expandOrder_.begin(), expandOrder_.end(), nodeId), expandOrder_.end());
         printf("LayoutEngine: Node %d collapsed\n", nodeId);
     } else {
         expandedNodes_.insert(nodeId);
+        expandOrder_.push_back(nodeId);  // most-recently-expanded -> back (topmost)
         printf("LayoutEngine: Node %d expanded\n", nodeId);
     }
 }
 
 void LayoutEngine::ExpandNode(int nodeId) {
-    expandedNodes_.insert(nodeId);
+    if (!expandedNodes_.count(nodeId)) {
+        expandedNodes_.insert(nodeId);
+        expandOrder_.push_back(nodeId);  // most-recently-expanded -> back (topmost)
+    }
     printf("LayoutEngine: Node %d expanded\n", nodeId);
 }
 
 void LayoutEngine::CollapseNode(int nodeId) {
     expandedNodes_.erase(nodeId);
+    expandOrder_.erase(std::remove(expandOrder_.begin(), expandOrder_.end(), nodeId), expandOrder_.end());
     printf("LayoutEngine: Node %d collapsed\n", nodeId);
+}
+
+int LayoutEngine::GetExpandOrder(int nodeId) const {
+    for (size_t i = 0; i < expandOrder_.size(); i++) {
+        if (expandOrder_[i] == nodeId) return (int)i;  // higher index = more recent = on top
+    }
+    return -1;
 }
 
 bool LayoutEngine::IsExpanded(int nodeId) const {

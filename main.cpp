@@ -810,8 +810,16 @@ int main(int, char**)
 
             // Select node (Left mouse click)
             if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
-                // First check if Shift+clicked on subgraph boundary (to collapse)
-                int expandedSubgraphId = graphView.GetExpandedSubgraphAt(mouseWorld);
+                // A shift-click on a collapsed EXPANDABLE node must ALWAYS expand it, even if that
+                // node sits inside another subgraph's boundary - expanding takes precedence over
+                // boundary-collapse. So detect that case first and suppress the collapse branch.
+                ImGui::NodeView* hoveredNode = graphView.GetNodeAt(mouseWorld);
+                bool shiftExpandNode = ImGui::GetIO().KeyShift && hoveredNode &&
+                                       hoveredNode->isExpandable &&
+                                       !layoutEngine->IsExpanded(hoveredNode->nodeId);
+
+                // Otherwise, check if Shift+clicked on subgraph boundary (to collapse)
+                int expandedSubgraphId = shiftExpandNode ? -1 : graphView.GetExpandedSubgraphAt(mouseWorld);
 
                 if (expandedSubgraphId != -1 && ImGui::GetIO().KeyShift) {
                     // Clicked on subgraph boundary - SPH-animated collapse. Children rush inward to

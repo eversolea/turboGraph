@@ -1097,6 +1097,13 @@ namespace ImGui
 			}
 		}
 
+		// Draw boundaries in expand order (least-recent first) so the most-recently-expanded one
+		// renders LAST = on top, matching the hit-test z-order in GetExpandedSubgraphAt.
+		std::sort(expandedParentIds.begin(), expandedParentIds.end(),
+		          [this](int a, int b) {
+		              return layoutEngine->GetExpandOrder(a) < layoutEngine->GetExpandOrder(b);
+		          });
+
 		// Render subgraph boundaries (blue rectangles around expanded parent nodes)
 		std::vector<ImRect> subgraphBounds;
 		for (int parentId : expandedParentIds) {
@@ -1120,8 +1127,11 @@ namespace ImGui
 
 			for (int childId : parent->childNodeIds) {
 				// Use actual rendered bounds from nodeViewCache, not LayoutEngine
-				// (LayoutEngine uses fixed height, but rendered nodes vary by input/output count)
-				NodeView* childNode = nodeViewCache_[childId];
+				// (LayoutEngine uses fixed height, but rendered nodes vary by input/output count).
+				// Use find(), NOT operator[] - the latter inserts a null entry for an uncached child,
+				// which later crashes GetNodeAt when it dereferences it.
+				auto cvit = nodeViewCache_.find(childId);
+				NodeView* childNode = (cvit != nodeViewCache_.end()) ? cvit->second : nullptr;
 				if (childNode && childNode->area_node_.GetWidth() > 0) {
 					min.x = ImMin(min.x, childNode->area_node_.Min.x);
 					min.y = ImMin(min.y, childNode->area_node_.Min.y);
@@ -1206,6 +1216,7 @@ NodeView* GraphView::GetNodeAt(ImVec2 worldPos)
 	for (auto it = nodeViewCache_.rbegin(); it != nodeViewCache_.rend(); ++it)
 	{
 		NodeView* node = it->second;
+		if (!node) continue;  // cache can briefly hold a null (e.g. mid expand/collapse churn)
 		if (node->area_node_.Contains(worldPos))
 		{
 			return node;
@@ -1216,7 +1227,12 @@ NodeView* GraphView::GetNodeAt(ImVec2 worldPos)
 
 int GraphView::GetExpandedSubgraphAt(ImVec2 worldPos)
 {
-	// Check if worldPos is inside any expanded subgraph boundary
+	// Among ALL expanded subgraph boundaries containing worldPos, return the TOPMOST one - the
+	// most recently expanded (highest expand order). This matches the visual z-order so shift-
+	// clicking where two boundaries overlap collapses the one drawn on top.
+	int bestId = -1;
+	int bestOrder = -1;
+
 	for (size_t i = 0; i < dataModel->GetNodeCount(); i++) {
 		const GraphData::Node* node = dataModel->GetNode(i);
 		if (!node) continue;
@@ -1244,15 +1260,19 @@ int GraphView::GetExpandedSubgraphAt(ImVec2 worldPos)
 			max.x += padding;
 			max.y += padding;
 
-			// Check if worldPos is inside boundary
+			// Keep the topmost (most-recently-expanded) boundary that contains the click.
 			ImRect boundary(min, max);
 			if (boundary.Contains(worldPos)) {
-				return node->id;  // Return parent ID
+				int order = layoutEngine->GetExpandOrder(node->id);
+				if (order > bestOrder) {
+					bestOrder = order;
+					bestId = node->id;
+				}
 			}
 		}
 	}
 
-	return -1;  // Not clicked on any subgraph boundary
+	return bestId;  // -1 if not clicked on any subgraph boundary
 }
 
 void GraphView::SelectNode(NodeView* node, bool addToSelection)
