@@ -430,6 +430,28 @@ void PhysicsLayoutSimulation::SnapSettledToHome(float threshold) {
            snapped, particleCount_, threshold);
 }
 
+void PhysicsLayoutSimulation::SnapAllToHome() {
+    if (!isSupported_ || particleCount_ == 0) return;
+
+    std::vector<Particle> particles(particleCount_);
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, particleBuffer_);
+    glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
+                       particleCount_ * sizeof(Particle), particles.data());
+
+    for (int slot = 0; slot < particleCount_; slot++) {
+        int id = (slot < (int)idBySlot_.size()) ? idBySlot_[slot] : -1;
+        auto it = fixedHomes_.find(id);
+        if (it == fixedHomes_.end()) continue;   // no known home -> leave as-is
+        particles[slot].pos = it->second;
+        particles[slot].vel = ImVec2(0.0f, 0.0f);
+    }
+
+    glBufferSubData(GL_SHADER_STORAGE_BUFFER, 0,
+                    particleCount_ * sizeof(Particle), particles.data());
+    printf("PhysicsLayoutSimulation: snapped ALL %d particles to fixed home (no subgraphs expanded)\n",
+           particleCount_);
+}
+
 void PhysicsLayoutSimulation::ReadBackPositions(std::map<int, ImVec2>& outPositions) const {
     if (!isSupported_ || particleCount_ == 0) return;
 

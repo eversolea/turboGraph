@@ -845,6 +845,16 @@ int main(int, char**)
                         const float displacedThresh = 5.0f;  // px from fixed home => needs to return
                         for (const auto& [id, pos] : layoutEngine->nodePositions_) {
                             if (id < 0) continue;
+
+                            // Skip children of ANOTHER still-expanded subgraph. They belong to an
+                            // open subgraph and must keep their expanded arrangement - dragging them
+                            // "home" would reset that subgraph's nodes to Sugiyama while it's open.
+                            const GraphData::Node* n = dataModel->GetNode(id);
+                            if (n && n->parentId >= 0 && n->parentId != parentId &&
+                                layoutEngine->IsExpanded(n->parentId)) {
+                                continue;
+                            }
+
                             ImVec2 sz = layoutEngine->GetNodeSize(id);
                             float cx = pos.x + sz.x * 0.5f, cy = pos.y + sz.y * 0.5f;
                             float dx = cx - centroid.x, dy = cy - centroid.y;
@@ -1191,11 +1201,16 @@ int main(int, char**)
                     physicsCollapsePending = false;
                     physicsCollapsePhase = 0;
 
-                    // Tiny cleanup: the firm return spring pulls neighbors home organically, but
-                    // pure SPH equilibrium can sit a few px short; snap those last px exactly onto
-                    // the slot. Nodes still crowded by another expanded subgraph are far beyond this
-                    // small threshold and stay pushed out (nested-correct).
-                    physicsSim.SnapSettledToHome(physicsSim.GetSnapDistance());
+                    if (layoutEngine->expandedNodes_.empty()) {
+                        // This was the LAST subgraph: nothing is expanded, so the all-collapsed
+                        // Sugiyama layout is the correct final state for EVERY node. Hard-guarantee
+                        // it - snap all nodes exactly home regardless of drift or active-set membership.
+                        physicsSim.SnapAllToHome();
+                    }
+                    // Otherwise (subgraphs still expanded): NO snapping at all. Neighbors keep their
+                    // settled positions - even ones that happen to land near their Sugiyama slot -
+                    // so nodes held out by a remaining subgraph aren't yanked home and don't overlap
+                    // it. Exact-home is only guaranteed once everything is collapsed (branch above).
 
                     // Commit the fully-settled positions (neighbors + parent now at/near home).
                     physicsSim.ReadBackPositions(layoutEngine->nodePositions_);

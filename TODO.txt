@@ -1,3 +1,7 @@
+Before finalizint:
+Fix 200k node driver crash
+Add option to move subgraphs by selecting on subgraph boundary
+Fix bug where a subgraph within a subgraph cannot be opened because the click on the child subgraph is registered as a click to collapse the parent subgraph.
 
 Optimization -  The inefficiency I described is real. In the CPU path (ProcessNodes, nodes.cpp:336-357), per tile:
 
@@ -12,28 +16,30 @@ Optimization -  The inefficiency I described is real. In the CPU path (ProcessNo
   construction + BuildNodeGeometry). Across 66 tiles that's ~13M node visits, most doing throwaway work. Cost scales O(tiles × totalNodes).
 
 
- So you have a real choice for the feel you want:
-  - Pure SPH (current): organic, fluid, nodes may overlap transiently. Looks like liquid.
-  - SPH + hard collision: add the gvk-style short-range collision term so nodes behave like they can't overlap. Looks like packed objects making room.
-
-
-Children and neighbors want different spring stiffness — children need a firm pull to their target, neighbors need a loose one so they yield. A
-  clean way is a per-particle home stiffness (firm for the freshly-spawned children, loose for displaced neighbors), so both behaviors coexist instead of fighting over one global
-  knob.
-
-
 High priority:
-
-Fix bug where a subgraph within a subgraph cannot be opened because the click on the child subgraph is registered as a click to collapse the parent subgraph.
 Improve curve rednering anti-aliasing (evaluate true math cruve per-pixel for edge in fragment shader)
 Add edge selection + shape text overlay
 Separate shader buffer setup code into separate functions (Draw Node, DrawCircle, DrawEdge) like DrawText is
 GPU and CPU rendering use totally different code paths to do the same thing with just rendering being different. Is there a way to abstract this?
 
-
+Medium priority:
 Refactor Shader loading so there is less duplicate and boilerplate code for each shader
 If list of GL function pointers get too crazy, use GLUT
 Once we have a real backend, will need to refactor where we are using datamodel directly and instead save data we get from the backend api
 
 Low priority:
 Do we want this to work on Linux? If pull out the memory safety code since Linux works much better when RAM gets closer to limit.
+
+Known bugs:
+Known Bug: Node runaway when expanding multiple nearby subgraphs
+
+  Symptom: When several subgraphs that are close together are expanded at the same time, a few nodes get flung far from the rest of
+  the graph (typically in the −Y direction) and take a long time to settle, leaving them stranded well outside the layout. A hard
+  safety clamp (maxHomeDistance_, 2500px) prevents them from drifting infinitely, but they can still end up noticeably far out.
+
+  Why it happens: During an expand, displaced neighbor nodes are moved only by SPH pressure — they intentionally have no home spring
+  (so they don't "yank" back and can make room organically). When multiple subgraphs open near each other, their pressure fields
+  overlap and can produce sustained, one-directional pressure on a node caught between them. With no spring to push back and only
+  velocity damping to resist, that node keeps accelerating outward for as long as the overlapping pressure persists, so it travels far
+  before damping/pressure-falloff finally stop it. The −Y bias comes from the layout being wider than it is tall and the vertical
+  axis being the "loose" direction the sim prefers for making room.

@@ -119,6 +119,12 @@ public:
     void SnapSettledToHome(float threshold);
     float GetSnapDistance() const { return snapDistance_; }
 
+    // Unconditionally place EVERY particle exactly on its fixed Sugiyama home (zero velocity).
+    // Called when the last subgraph collapses: with nothing expanded, the all-collapsed Sugiyama
+    // layout IS the correct final state for every node, so guarantee it regardless of how far a
+    // node drifted or whether it was in the active set.
+    void SnapAllToHome();
+
     // Each node's ORIGINAL fixed Sugiyama slot (all-collapsed layout), captured at seed time and
     // never overwritten by physics. The persistent source of truth for where a node springs back
     // to. Returns (0,0) if unknown.
