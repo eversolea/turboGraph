@@ -314,6 +314,121 @@ namespace ImGui
 		}
 	}
 
+	// Resolve every edge to its final world-space GPUConnectionData ONCE. This is the tile-invariant
+	// half of the old per-tile edge loop (expand/collapse substitution, GetEdgeRoutePoints, port-position
+	// lookups, control-point packing). Tiles then only run the cheap per-tile bbox cull over the result,
+	// so a 200k-node bake stops re-resolving ~1M edges for each of ~75 tiles. Requires nodeViewCache_ to
+	// be populated (connector positions come from it), which RenderToTile guarantees before calling this.
+	// Recompute one cached edge's polyline + bbox from the CURRENT node/connector positions. Uses the
+	// resolved ids/ports already stored on `ce` (set during the full build), so it does NO substitution -
+	// just routing + endpoint snap + control-point packing. This is the per-edge unit both the full build
+	// and the incremental drag refresh share.
+	void GraphView::ResolveEdgeGeometry(CachedEdge& ce) {
+		std::vector<ImVec2> routePoints = layoutEngine->GetEdgeRoutePoints(ce.srcNodeId, ce.dstNodeId);
+		if (routePoints.size() < 2) { ce.conn.numPoints = 0; return; }
+
+		// Snap endpoints to the real port connectors (read straight from the NodeViews - no map).
+		auto srcIt = nodeViewCache_.find(ce.srcNodeId);
+		if (srcIt != nodeViewCache_.end() && srcIt->second &&
+		    ce.srcPort >= 0 && ce.srcPort < srcIt->second->outputs_.size() &&
+		    srcIt->second->outputs_[ce.srcPort])
+			routePoints[0] = srcIt->second->outputs_[ce.srcPort]->pos_;
+		auto dstIt = nodeViewCache_.find(ce.dstNodeId);
+		if (dstIt != nodeViewCache_.end() && dstIt->second &&
+		    ce.dstPort >= 0 && ce.dstPort < dstIt->second->inputs_.size() &&
+		    dstIt->second->inputs_[ce.dstPort])
+			routePoints.back() = dstIt->second->inputs_[ce.dstPort]->pos_;
+
+		// World-space route bbox, padded for the GPU control-point bow (±50px). Precomputed so the
+		// per-tile cull is a single ImRect overlap test instead of a re-scan of the polyline.
+		ImVec2 bbMin = routePoints[0], bbMax = routePoints[0];
+		for (const ImVec2& p : routePoints) {
+			bbMin.x = ImMin(bbMin.x, p.x); bbMin.y = ImMin(bbMin.y, p.y);
+			bbMax.x = ImMax(bbMax.x, p.x); bbMax.y = ImMax(bbMax.y, p.y);
+		}
+		const float kEdgeCullMargin = 64.0f;
+		ce.bbMin = ImVec2(bbMin.x - kEdgeCullMargin, bbMin.y - kEdgeCullMargin);
+		ce.bbMax = ImVec2(bbMax.x + kEdgeCullMargin, bbMax.y + kEdgeCullMargin);
+
+		// Pack control points into the fixed-size GPU polyline. A deep edge accrues one dummy waypoint
+		// per crossed layer and can exceed the cap; never truncate (that strands the far endpoint) -
+		// keep the exact endpoints and evenly subsample the interior.
+		GPUConnectionData& gpuConn = ce.conn;
+		gpuConn = GPUConnectionData{};
+		size_t numPointsToCopy;
+		if (routePoints.size() <= (size_t)MAX_EDGE_POINTS) {
+			numPointsToCopy = routePoints.size();
+			for (size_t i = 0; i < numPointsToCopy; i++)
+				gpuConn.controlPoints[i] = routePoints[i];
+		} else {
+			numPointsToCopy = MAX_EDGE_POINTS;
+			const size_t last = routePoints.size() - 1;
+			gpuConn.controlPoints[0] = routePoints[0];
+			gpuConn.controlPoints[MAX_EDGE_POINTS - 1] = routePoints[last];
+			for (int i = 1; i < MAX_EDGE_POINTS - 1; i++) {
+				float t = (float)i / (float)(MAX_EDGE_POINTS - 1);
+				size_t srcIdx = (size_t)(t * (float)last + 0.5f);
+				if (srcIdx == 0) srcIdx = 1;
+				if (srcIdx >= last) srcIdx = last - 1;
+				gpuConn.controlPoints[i] = routePoints[srcIdx];
+			}
+		}
+		gpuConn.numPoints = static_cast<uint32_t>(numPointsToCopy);
+		gpuConn.color = ImGui::ColorConvertFloat4ToU32(ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+		gpuConn.thickness = 2.0f;  // world-space width; the shader scales by zoom
+	}
+
+	void GraphView::BuildEdgeRenderCache() {
+		edgeRenderCache_.clear();
+		edgeIndexByNode_.clear();
+		edgeRenderCache_.reserve(dataModel->GetConnections().size());
+
+		for (const auto& conn : dataModel->GetConnections()) {
+			int srcNodeId = conn.sourceNodeId;
+			int dstNodeId = conn.targetNodeId;
+			int srcPort = conn.sourcePortIndex;
+			int dstPort = conn.targetPortIndex;
+
+			// Expand/collapse port substitution (mirrors BuildConnectionCache). Done ONCE here; the
+			// incremental drag refresh reuses the resolved ids/ports and skips this.
+			if (layoutEngine->IsExpanded(srcNodeId)) {
+				const GraphData::Node* child = dataModel->FindChildProvidingOutputPort(srcNodeId, conn.sourcePortIndex);
+				if (child) {
+					srcNodeId = child->id;
+					srcPort = dataModel->FindChildPortIndex(child->parentOutputPortMap, conn.sourcePortIndex);
+				} else continue;
+			}
+			if (layoutEngine->IsExpanded(dstNodeId)) {
+				const GraphData::Node* child = dataModel->FindChildAcceptingInputPort(dstNodeId, conn.targetPortIndex);
+				if (child) {
+					dstNodeId = child->id;
+					dstPort = dataModel->FindChildPortIndex(child->parentInputPortMap, conn.targetPortIndex);
+				} else continue;
+			}
+
+			CachedEdge ce;
+			ce.srcNodeId = srcNodeId; ce.dstNodeId = dstNodeId;
+			ce.srcPort = srcPort;     ce.dstPort = dstPort;
+			ResolveEdgeGeometry(ce);
+			if (ce.conn.numPoints < 2) continue;  // unroutable (missing endpoints) - drop it
+
+			int idx = (int)edgeRenderCache_.size();
+			edgeRenderCache_.push_back(ce);
+			edgeIndexByNode_[srcNodeId].push_back(idx);
+			if (dstNodeId != srcNodeId) edgeIndexByNode_[dstNodeId].push_back(idx);
+		}
+	}
+
+	void GraphView::RefreshEdgeGeometryForNodes(const std::vector<int>& movedNodeIds) {
+		if (!edgeRenderCacheValid_ || edgeRenderCache_.empty()) return;  // nothing built yet -> full build will run
+		for (int nodeId : movedNodeIds) {
+			auto it = edgeIndexByNode_.find(nodeId);
+			if (it == edgeIndexByNode_.end()) continue;
+			for (int idx : it->second)
+				ResolveEdgeGeometry(edgeRenderCache_[idx]);
+		}
+	}
+
 	void GraphView::ProcessNodes()
 	{
 		ImDrawList* draw_list = ImGui::GetWindowDrawList();
@@ -332,16 +447,9 @@ namespace ImGui
 		// Track expanded parent nodes to draw boundaries
 		std::vector<int> expandedParentIds;
 
-		// PROFILING accumulators (static: summed across all tiles this render pass)
-		static long long profGetActiveUs = 0, profNodeLoopUs = 0, profConnCacheUs = 0, profConnLoopUs = 0;
-		static int profProcessNodesCalls = 0;
-
 		// First pass: Render active nodes (root + expanded children)
-		auto profGAStart = std::chrono::high_resolution_clock::now();
 		std::vector<const GraphData::Node*> activeNodes = layoutEngine->GetActiveNodes(*dataModel);
-		profGetActiveUs += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::high_resolution_clock::now() - profGAStart).count();
 
-		auto profNLStart = std::chrono::high_resolution_clock::now();
 		for (const GraphData::Node* dataNode : activeNodes)
 		{
 			// Get position + size from LayoutEngine
@@ -405,19 +513,14 @@ namespace ImGui
 				ImColor(0.2f, 0.3f, 0.8f, 0.1f));
 		}
 
-		profNodeLoopUs += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::high_resolution_clock::now() - profNLStart).count();
-
         // Second pass: Render connections (now that all NodeViews exist)
         // Build connection cache if needed (avoids 2M map lookups per frame)
-        auto profCCStart = std::chrono::high_resolution_clock::now();
         if (!connectionCacheValid_) {
             BuildConnectionCache();
             connectionCacheValid_ = true;
         }
-        profConnCacheUs += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::high_resolution_clock::now() - profCCStart).count();
 
         // Render connections from cached array (fast!)
-        auto profCLStart = std::chrono::high_resolution_clock::now();
         for (const auto& conn : nodes_connections_)
         {
             // Calculate Bezier control points in world space (before transform)
@@ -453,17 +556,6 @@ namespace ImGui
             else
                 draw_list->AddBezierCubic(p1, p2, p3, p4, ImColor(1.0f, 1.0f, 1.0f, 1.0f), 2.0f * scale_);
         }
-		profConnLoopUs += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::high_resolution_clock::now() - profCLStart).count();
-
-		// PROFILING: report accumulated breakdown every N tiles (covers a full render pass)
-		profProcessNodesCalls++;
-		if (profProcessNodesCalls % 10 == 0) {
-			printf("[PROFILE ProcessNodes x%d] GetActiveNodes: %lld ms | NodeLoop: %lld ms | ConnCacheBuild: %lld ms | ConnLoop: %lld ms\n",
-			       profProcessNodesCalls,
-			       profGetActiveUs / 1000, profNodeLoopUs / 1000,
-			       profConnCacheUs / 1000, profConnLoopUs / 1000);
-		}
-
 		//DELETE ME
 		//for (int node_idx = 0; node_idx < nodes_.size(); ++node_idx)
 		//{
@@ -727,136 +819,38 @@ namespace ImGui
 	if (useGPURendering_ && gpuRenderer_ && gpuRenderer_->IsSupported()) {
 		// GPU rendering path (OpenGL 4.3+ compute shaders)
 
-		// Rebuild connection cache if needed (same as CPU path)
+		// Rebuild connection cache if needed (same as CPU path). Topology change -> also stale geometry.
 		if (!connectionCacheValid_) {
 			BuildConnectionCache();
 			connectionCacheValid_ = true;
+			edgeRenderCacheValid_ = false;  // topology changed -> geometry must be re-resolved too
+		}
+		// Re-resolve world-space edge geometry when stale (topology change). A node drag does NOT flip
+		// this flag - it calls RefreshEdgeGeometryForNodes to patch just the moved edges incrementally.
+		if (!edgeRenderCacheValid_) {
+			BuildEdgeRenderCache();  // resolve every edge's world geometry ONCE; tiles just cull it below
+			edgeRenderCacheValid_ = true;
 		}
 
-		// GPU BUILD APPROACH: Upload lightweight connection data (positions + color)
-		// CPU does: quick bbox culling to filter connections
-		// GPU does: control point calc, precise culling, tessellation, rendering
-
+		// GPU BUILD APPROACH: per-tile we now do ONLY the cheap work - reject edges whose (precomputed)
+		// world bbox doesn't touch this tile, hole-punch animated edges, then upload. All the heavy
+		// resolution (substitution, routing, port lookup, control-point packing) already happened once
+		// in BuildEdgeRenderCache(), instead of repeating for every tile.
 		std::vector<GPUConnectionData> gpuConnections;
-		gpuConnections.reserve(nodes_connections_.size() * 10);  // Reserve more for dummy node segments
+		gpuConnections.reserve(edgeRenderCache_.size());
 
 		bool use_culling = (culling_rect_.GetWidth() > 0.0f && culling_rect_.GetHeight() > 0.0f);
 
-		// Build lookup maps for port positions
-		// Key: (nodeId, portIndex) -> connector position
-		std::map<std::pair<int, int>, ImVec2> outputPortPositions;  // Output ports
-		std::map<std::pair<int, int>, ImVec2> inputPortPositions;   // Input ports
-
-		for (const auto& pair : nodeViewCache_) {
-			int nodeId = pair.first;
-			NodeView* nodeView = pair.second;
-			if (nodeView != nullptr) {
-				// Store output port positions
-				for (int i = 0; i < nodeView->outputs_.size(); i++) {
-					if (nodeView->outputs_[i] != nullptr) {
-						outputPortPositions[{nodeId, i}] = nodeView->outputs_[i]->pos_;
-					}
-				}
-				// Store input port positions
-				for (int i = 0; i < nodeView->inputs_.size(); i++) {
-					if (nodeView->inputs_[i] != nullptr) {
-						inputPortPositions[{nodeId, i}] = nodeView->inputs_[i]->pos_;
-					}
-				}
-			}
-		}
-
-		// Iterate dataModel connections to get node IDs
-		for (const auto& conn : dataModel->GetConnections()) {
-			int srcNodeId = conn.sourceNodeId;
-			int dstNodeId = conn.targetNodeId;
-			int srcPort = conn.sourcePortIndex;
-			int dstPort = conn.targetPortIndex;
-
-			// Handle expand/collapse substitution (same as cached connections)
-			if (layoutEngine->IsExpanded(srcNodeId)) {
-				const GraphData::Node* child = dataModel->FindChildProvidingOutputPort(srcNodeId, conn.sourcePortIndex);
-				if (child) {
-					srcNodeId = child->id;
-					srcPort = dataModel->FindChildPortIndex(child->parentOutputPortMap, conn.sourcePortIndex);
-				} else continue;  // Skip if no active child
-			}
-			if (layoutEngine->IsExpanded(dstNodeId)) {
-				const GraphData::Node* child = dataModel->FindChildAcceptingInputPort(dstNodeId, conn.targetPortIndex);
-				if (child) {
-					dstNodeId = child->id;
-					dstPort = dataModel->FindChildPortIndex(child->parentInputPortMap, conn.targetPortIndex);
-				} else continue;  // Skip if no active child
-			}
-
-			// Hole-punch: skip edges touching an animated node - they're redrawn live from the
-			// overlay so they move with the node instead of staying baked at the old position.
-			if (IsAnimated(srcNodeId) || IsAnimated(dstNodeId))
+		for (const CachedEdge& ce : edgeRenderCache_) {
+			// Hole-punch: skip edges touching an animated node - they're redrawn live from the overlay.
+			if (IsAnimated(ce.srcNodeId) || IsAnimated(ce.dstNodeId))
 				continue;
 
-			// Get edge route through dummy nodes (returns node centers)
-			std::vector<ImVec2> routePoints = layoutEngine->GetEdgeRoutePoints(srcNodeId, dstNodeId);
+			// Cheap per-tile cull against the precomputed (already padded) world bbox.
+			if (use_culling && !culling_rect_.Overlaps(ImRect(ce.bbMin, ce.bbMax)))
+				continue;
 
-			if (routePoints.size() < 2) continue;  // Need at least 2 points
-
-			// Replace first point with actual output port position
-			auto srcPortIt = outputPortPositions.find({srcNodeId, srcPort});
-			if (srcPortIt != outputPortPositions.end()) {
-				routePoints[0] = srcPortIt->second;
-			}
-
-			// Replace last point with actual input port position
-			auto dstPortIt = inputPortPositions.find({dstNodeId, dstPort});
-			if (dstPortIt != inputPortPositions.end()) {
-				routePoints.back() = dstPortIt->second;
-			}
-
-			// Default color (check cached connections for hover state)
-			ImU32 color = ImGui::ColorConvertFloat4ToU32(ImVec4(1.0f, 1.0f, 1.0f, 1.0f));  // White
-
-			// TODO: Look up hover state from nodes_connections_ if needed
-			// For now, all edges are white (hover detection would require matching by node IDs)
-
-			// Create GPU connection with full polyline (for Catmull-Rom spline)
-			GPUConnectionData gpuConn = {};
-
-			// Safety check: routePoints should always be >= 2 (source port + dest port minimum)
-			if (routePoints.size() < 2) {
-				continue;  // Skip invalid edge
-			}
-
-			// Copy control points into the fixed-size GPU polyline (MAX_EDGE_POINTS).
-			// A deep edge accumulates one dummy waypoint per layer it crosses, so a route can
-			// exceed the cap. We must NEVER truncate (that would strand the far endpoint at an
-			// early layer). Instead, if over the cap, keep the first (source port) and last
-			// (dest port) exactly and evenly subsample the interior waypoints. The edge always
-			// reaches its true endpoints; only mid-curve precision degrades on very long edges.
-			size_t numPointsToCopy;
-			if (routePoints.size() <= (size_t)MAX_EDGE_POINTS) {
-				numPointsToCopy = routePoints.size();
-				for (size_t i = 0; i < numPointsToCopy; i++) {
-					gpuConn.controlPoints[i] = routePoints[i];
-				}
-			} else {
-				numPointsToCopy = MAX_EDGE_POINTS;
-				const size_t last = routePoints.size() - 1;
-				gpuConn.controlPoints[0] = routePoints[0];                  // keep source port
-				gpuConn.controlPoints[MAX_EDGE_POINTS - 1] = routePoints[last];  // keep dest port
-				// Evenly sample the interior across the original route.
-				for (int i = 1; i < MAX_EDGE_POINTS - 1; i++) {
-					float t = (float)i / (float)(MAX_EDGE_POINTS - 1);
-					size_t srcIdx = (size_t)(t * (float)last + 0.5f);
-					if (srcIdx == 0) srcIdx = 1;
-					if (srcIdx >= last) srcIdx = last - 1;
-					gpuConn.controlPoints[i] = routePoints[srcIdx];
-				}
-			}
-
-			gpuConn.numPoints = static_cast<uint32_t>(numPointsToCopy);
-			gpuConn.color = color;
-			gpuConn.thickness = 2.0f / scale_;
-
-			gpuConnections.push_back(gpuConn);
+			gpuConnections.push_back(ce.conn);
 		}
 
 		// Render edges (GPU builds everything!)

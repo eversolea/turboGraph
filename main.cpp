@@ -430,10 +430,10 @@ int main(int, char**)
 
             // Step 1: Create data model (simulated backend)
             dataModel = new GraphData::DataModel();
-            //dataModel->CreateNodesGrid(200000);  // 1000 nodes, 33 per row
+            dataModel->CreateNodesGrid(200000);  // 1000 nodes, 33 per row
             //dataModel->CreateTestHierarchy();  // Simple test: 3 roots + 4 children
             //dataModel->CreateLargeTestHierarchy();  // Larger test: 900 nodes, CNN+Transformer+FPN
-            dataModel->CreateLargeWideTestHierarchy();  // Wide test: ~1000 nodes, 10-15 per layer
+            //dataModel->CreateLargeWideTestHierarchy();  // Wide test: ~1000 nodes, 10-15 per layer
             //dataModel->CreateLongEdgeTest();  // Minimal: 40-node chain + long skip edge (tests polyline subsampling)
 
             // Step 2: Create layout engine and compute positions
@@ -444,11 +444,11 @@ int main(int, char**)
                 50.0f,   // horizontalSpacing (used for layerSpacing = 2x)
                 50.0f    // verticalSpacing (gap between nodes in same layer)
             );
-            //layoutEngine->SetNodesPerRow(447); //For Grid
+            layoutEngine->SetNodesPerRow(447); //For Grid
 
             // Choose layout algorithm:
-            //layoutEngine->ComputeLayout(*dataModel);          // Grid layout (simple, fast)
-            layoutEngine->ComputeLayoutLayered(*dataModel);  // Layered layout (hierarchical, reduces crossings)
+            layoutEngine->ComputeLayout(*dataModel);          // Grid layout (simple, fast)
+            //layoutEngine->ComputeLayoutLayered(*dataModel);  // Layered layout (hierarchical, reduces crossings)
             layoutEngine->SetEdgeRenderMode(2);
 
             // Step 3: Set Architecture pointers
@@ -1070,6 +1070,10 @@ int main(int, char**)
                 for (const ImRect& region : changedRegions) {
                     tileCache.MarkDirty(region);
                 }
+                // Incrementally re-resolve ONLY the dragged subgraph's edges (endpoints/routes moved).
+                // A full edge-cache rebuild here re-resolved all ~1M edges every frame (~540ms -> 1.6fps);
+                // this touches just the moved nodes' handful of edges instead.
+                if (sg) graphView.RefreshEdgeGeometryForNodes(sg->childNodeIds);
                 nodesDirty = true;
                 isInteracting = true;
                 needsRender = true;
@@ -1100,6 +1104,15 @@ int main(int, char**)
                     tileCache.MarkDirty(region);
                 }
 
+                // Incrementally re-resolve ONLY the dragged nodes' edges (endpoints/routes moved). A full
+                // edge-cache rebuild here re-resolved all ~1M edges every frame (~540ms -> 1.6fps); this
+                // touches just the selected nodes' handful of edges instead.
+                {
+                    std::vector<int> movedIds;
+                    movedIds.reserve(oldPositions.size());
+                    for (const auto& [id, oldPos] : oldPositions) movedIds.push_back(id);
+                    graphView.RefreshEdgeGeometryForNodes(movedIds);
+                }
                 nodesDirty = true;
                 isInteracting = true;  // Dragging nodes
                 needsRender = true;
@@ -1114,10 +1127,21 @@ int main(int, char**)
         ImGui::End();
 
         // --- Physics layout simulation (SPH skeleton) ---
-        // Press P to nudge all nodes off-home; they spring back and settle.
-        if (physicsSim.IsSupported() && ImGui::IsKeyPressed(ImGuiKey_P, false)) {
-            physicsSim.NudgeAll(400.0f);
-            physicsActive = true;
+        // Press Shift+P to nudge all nodes off-home; they spring back and settle.
+        // (Shift-guarded so a stray P keypress doesn't kick off a full-graph sim by accident.)
+        // NudgeAll marks EVERY particle active, so the sim goes O(M^2) over the whole graph. Guard it
+        // to modest graphs (<50k nodes) - on the 200k-node dataset it would be unusably slow and swamp
+        // the machine. The real expand/collapse path only activates a small perturbed subset, so it's
+        // unaffected by this cap.
+        static const int kMaxNudgeAllNodes = 50000;
+        if (physicsSim.IsSupported() && ImGui::GetIO().KeyShift && ImGui::IsKeyPressed(ImGuiKey_P, false)) {
+            if (physicsSim.GetParticleCount() < kMaxNudgeAllNodes) {
+                physicsSim.NudgeAll(400.0f);
+                physicsActive = true;
+            } else {
+                printf("P/NudgeAll skipped: %d nodes exceeds the %d-node cap for the full-graph SPH test\n",
+                       physicsSim.GetParticleCount(), kMaxNudgeAllNodes);
+            }
         }
         if (physicsActive) {
             // One step per frame at an enlarged dt (advances sim-time ~4x faster than wall-clock
@@ -1300,6 +1324,21 @@ int main(int, char**)
                     physicsCollapseChildIds.clear();
                     physicsCollapseNeighbors.clear();
                     physicsCollapseParentId = -1;
+                }
+
+                // Settled with NO pending expand/collapse commit - this is the standalone Shift+P
+                // NudgeAll test. The nodes were hole-punched out of the tiles for the overlay; without
+                // a commit path nothing would re-bake them or clear the animated set, so they'd vanish
+                // once the overlay switches off. Commit the settled positions and re-bake via the same
+                // linger path the expand/collapse commits use.
+                if (!physicsCommitPending && !physicsCollapsePending) {
+                    physicsSim.ReadBackPositions(layoutEngine->nodePositions_);
+                    graphView.connectionCacheValid_ = false;
+                    for (const auto& [id, pos] : layoutEngine->nodePositions_)
+                        tileCache.MarkDirty(layoutEngine->GetNodeBounds(id));
+                    physicsOverlayLinger = true;  // keep overlay one more frame; finalize clears animated set + re-bakes
+                    nodesDirty = true;
+                    needsRender = true;
                 }
             }
         }

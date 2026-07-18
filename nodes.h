@@ -10,12 +10,12 @@
 #include <functional>
 #include "DataModel.h"
 #include "LayoutEngine.h"
+#include "GPURenderer.h"  // GPUConnectionData must be a complete type: CachedEdge stores one by value
 
 // Forward declarations
 struct Tile;
 class GPURenderer;
 struct GPUCharData;
-struct GPUConnectionData;
 
 namespace ImGui
 {
@@ -596,6 +596,37 @@ namespace ImGui
 
 		// Flag to track if connection cache is valid (invalidate when DataModel connections change)
 		bool connectionCacheValid_ = false;
+
+		// Separate validity flag for edgeRenderCache_ (the world-space edge GEOMETRY). This is finer-
+		// grained than connectionCacheValid_: a node DRAG doesn't change edge topology (the connection
+		// cache's cached NodeView pointers stay valid - connectors move with the node), but it DOES move
+		// the resolved edge routes/endpoints, so only the geometry needs re-resolving. Rebuilding the
+		// connection cache on every drag frame is what tanked drag FPS: it rebuilds a ~1M-entry std::map
+		// (connection_lookup_) per frame. Invalidating just this on drag avoids that. Any change that
+		// invalidates connectionCacheValid_ implies the geometry is stale too (see RenderToTile).
+		bool edgeRenderCacheValid_ = false;
+
+		// Fully-resolved edge geometry, computed ONCE per layout and reused by every tile. Building a
+		// GPUConnectionData requires expand/collapse port substitution, GetEdgeRoutePoints (map lookups +
+		// a vector alloc), and port-position lookups - all tile-INVARIANT (world space; the shader applies
+		// the per-tile transform). Doing it per tile meant ~1M edges x ~75 tiles = tens of millions of
+		// heavy iterations per bake. Now each tile just runs the cheap bbox cull over this cache.
+		// Rebuilt lazily when connectionCacheValid_ is false (same trigger as BuildConnectionCache).
+		struct CachedEdge {
+			GPUConnectionData conn;    // ready-to-upload polyline (world space)
+			ImVec2 bbMin, bbMax;       // world-space route bbox (already padded for the GPU control-point bow)
+			int    srcNodeId, dstNodeId;  // resolved (post-substitution) ids, for the per-tile animation hole-punch
+			int    srcPort, dstPort;   // resolved port indices (needed to re-resolve endpoints on an incremental drag)
+		};
+		std::vector<CachedEdge> edgeRenderCache_;
+		// Index: resolved node id -> indices into edgeRenderCache_ of every edge touching it. Lets a node
+		// drag re-resolve ONLY that node's handful of edges instead of rebuilding all ~1M (the drag hot path).
+		std::map<int, std::vector<int>> edgeIndexByNode_;
+		void BuildEdgeRenderCache();  // full rebuild: populates edgeRenderCache_ + edgeIndexByNode_ from the layout
+		void ResolveEdgeGeometry(CachedEdge& ce);  // recompute one edge's conn+bbox from CURRENT positions
+		// Incremental update: re-resolve just the edges touching the given (moved) nodes. Called on drag so
+		// edges follow without the full-graph rebuild that tanked drag FPS. No-op if the cache isn't built.
+		void RefreshEdgeGeometryForNodes(const std::vector<int>& movedNodeIds);
 
 		// Node ids currently being animated by the physics sim (expand/collapse). These are drawn
 		// LIVE by the GPU overlay from the particle SSBO, so tile baking SKIPS them (nodes, their

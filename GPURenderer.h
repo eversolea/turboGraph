@@ -202,7 +202,10 @@ private:
     bool isSupported_;              // True if OpenGL 4.3+ is available
 
     // State
-    size_t maxEdges_;               // Current buffer capacity
+    size_t maxEdges_;               // Current buffer capacity (edge count: connection/edgeData buffers)
+    size_t maxVertices_;            // Current capacity of edgeVertexBuffer_ in VERTICES (sized from the
+                                    // ACTUAL tessellated vertex total, not worst-case-per-edge - the latter
+                                    // overflows to 100+ GB with ~1M edges and crashes on the failed alloc)
     size_t maxNodes_;               // Current buffer capacity
     size_t maxChars_;               // Current buffer capacity for text
     size_t maxCircles_;             // Current buffer capacity for circles

@@ -249,10 +249,12 @@ bool GPURenderer::Initialize() {
     // Each point pair = 1 quad = 2 triangles = 6 vertices.
     // Max interpolated points per edge: (MAX_EDGE_POINTS-1) segments * 16 + 1; each yields 6 verts.
     // Each vertex is 24 bytes (std430): [vec2 pos (8)][uint color (4)][4 byte padding][vec2 padding (8)]
-    size_t maxVertsPerEdge = (size_t)((MAX_EDGE_POINTS - 1) * 16) * 6;  // matches CPU vertexOffsets math
-    size_t vertexCount = maxEdges_ * maxVertsPerEdge;
+    // Initial vertex capacity: a modest multiple of the initial edge count. This is grown from the
+    // ACTUAL tessellated total in RenderEdgesGPUBuild - NOT worst-case-per-edge, which would demand
+    // (edges * (MAX_EDGE_POINTS-1)*16*6) vertices and blow past 100 GB for a ~1M-edge graph.
+    maxVertices_ = maxEdges_ * 128;  // ~2 short segments' worth per edge to start
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, edgeVertexBuffer_);
-    glBufferData(GL_SHADER_STORAGE_BUFFER, vertexCount * 24, nullptr, GL_DYNAMIC_DRAW);  // 24 bytes per vertex
+    glBufferData(GL_SHADER_STORAGE_BUFFER, maxVertices_ * 24, nullptr, GL_DYNAMIC_DRAW);  // 24 bytes per vertex
 
     // Create VAO for edge rendering
     // Vertex format from compute shader with std430 layout:
@@ -466,18 +468,17 @@ void GPURenderer::RenderEdgesGPUBuild(const std::vector<GPUConnectionData>& conn
         glBufferData(GL_SHADER_STORAGE_BUFFER, (maxConnections_ + 1) * sizeof(uint32_t), nullptr, GL_DYNAMIC_DRAW);
     }
 
-    // Resize edge data buffer if needed (intermediate: edge_build_compute.glsl output → bezier_compute.glsl input)
+    // Resize edge data buffer if needed (intermediate: edge_build_compute.glsl output → bezier_compute.glsl input).
+    // This is sized per-EDGE (one GPUEdgeData record each), so it scales linearly and is safe to grow here.
+    // The VERTEX buffer is deliberately NOT sized here from maxEdges_*worst-case-per-edge - that product
+    // hits 100+ GB for a ~1M-edge graph, the failed alloc leaves a stale small buffer, and glDrawArrays
+    // then reads past it (null-address crash). The vertex buffer is grown below from the ACTUAL total.
     if (connections.size() > maxEdges_) {
         printf("GPU Renderer: Resizing edge buffers (%zu → %zu)\n", maxEdges_, connections.size());
         maxEdges_ = connections.size() * 2;
 
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, edgeDataBuffer_);
         glBufferData(GL_SHADER_STORAGE_BUFFER, maxEdges_ * sizeof(GPUEdgeData), nullptr, GL_DYNAMIC_DRAW);
-
-        size_t maxVertsPerEdge = (size_t)((MAX_EDGE_POINTS - 1) * 16) * 6;  // must match init + CPU offsets
-        size_t vertexCount = maxEdges_ * maxVertsPerEdge;
-        glBindBuffer(GL_SHADER_STORAGE_BUFFER, edgeVertexBuffer_);
-        glBufferData(GL_SHADER_STORAGE_BUFFER, vertexCount * 24, nullptr, GL_DYNAMIC_DRAW);
     }
 
     // Calculate per-edge vertex counts and offsets (where each edge's verticies starts in buffer) - "Sparse Vertex Packing"
@@ -500,6 +501,17 @@ void GPURenderer::RenderEdgesGPUBuild(const std::vector<GPUConnectionData>& conn
     }
     uint32_t totalVertices = currentOffset;
     vertexOffsets[connections.size()] = totalVertices;  // This last element of vertexOffsets is a sentinel read in by the shader for span-bounding
+
+    // Grow the vertex buffer from the ACTUAL tessellated total (culled + short edges cost almost
+    // nothing). Sizing from maxEdges_*worst-case-per-edge instead would demand ~142 GB for a 1M-edge
+    // graph; that alloc fails, the buffer stays stale-small, and the glDrawArrays below reads out of
+    // bounds -> access violation. Overshoot the grow so we don't reallocate every frame.
+    if (totalVertices > maxVertices_) {
+        printf("GPU Renderer: Resizing edge vertex buffer (%zu → %u verts)\n", maxVertices_, totalVertices);
+        maxVertices_ = (size_t)totalVertices * 2;
+        glBindBuffer(GL_SHADER_STORAGE_BUFFER, edgeVertexBuffer_);
+        glBufferData(GL_SHADER_STORAGE_BUFFER, maxVertices_ * 24, nullptr, GL_DYNAMIC_DRAW);  // 24 bytes/vertex
+    }
 
     // Upload connection data (positions + color/thickness)
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, connectionBuffer_);
