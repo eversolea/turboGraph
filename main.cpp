@@ -833,6 +833,7 @@ int main(int, char**)
                     }
                     // Note: collapsed parent node will be recreated when it becomes active again
                     graphView.connectionCacheValid_ = false;
+                    graphView.activeNodesCacheValid_ = false;
 
                     //Trigger re-render
                     nodesDirty = true;
@@ -880,6 +881,7 @@ int main(int, char**)
                             }
                             // Note: children will be created fresh when GetNodeView is called for them
                             graphView.connectionCacheValid_ = false;
+                            graphView.activeNodesCacheValid_ = false;
 
                             //Trigger re-render
                             nodesDirty = true;

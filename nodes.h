@@ -569,6 +569,11 @@ namespace ImGui
 		// Flag to track if connection cache is valid (invalidate when DataModel connections change)
 		bool connectionCacheValid_ = false;
 
+		// Cached list of active (visible) nodes, rebuilt only when the active set changes (expand/collapse).
+		// The list is the same for every tile in a bake pass, so it's computed once and reused.
+		std::vector<const GraphData::Node*> activeNodesCache_;
+		bool activeNodesCacheValid_ = false;
+
 		// Retrieves cached NodeView for the given nodeID, or creates and caches it if not found
 		NodeView* GetNodeView(const GraphData::Node& dataNode, ImVec2 position);
 

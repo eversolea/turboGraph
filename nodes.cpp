@@ -589,20 +589,36 @@ namespace ImGui
 	scale_ = 1.0f;
 	culling_rect_ = tile->worldBounds;
 
-	// Populate node cache and track expanded parents (needed by both GPU and CPU paths)
-	std::vector<const GraphData::Node*> activeNodes = layoutEngine->GetActiveNodes(*dataModel);
-	std::vector<int> expandedParentIds;  // Track expanded parent nodes for subgraph boundaries
+	// Active-node list is the same for every tile in a bake pass; rebuild only when the set changed.
+	if (!activeNodesCacheValid_) {
+		activeNodesCache_ = layoutEngine->GetActiveNodes(*dataModel);
+		activeNodesCacheValid_ = true;
+	}
+	const std::vector<const GraphData::Node*>& activeNodes = activeNodesCache_;
+	bool tile_culling = (culling_rect_.GetWidth() > 0.0f && culling_rect_.GetHeight() > 0.0f);
 
+	// Populate the node-view cache for nodes in this tile. Cull with the cheap layout bounds first so
+	// off-tile nodes skip the more expensive GetNodeView (which does map lookups and builds the view
+	// on first touch).
 	for (const GraphData::Node* dataNode : activeNodes) {
-		ImVec2 pos = layoutEngine->GetNodePosition(dataNode->id);
-		GetNodeView(*dataNode, pos);  // Populates nodeViewCache_
+		if (tile_culling && !culling_rect_.Overlaps(layoutEngine->GetNodeBounds(dataNode->id)))
+			continue;
+		GetNodeView(*dataNode, layoutEngine->GetNodePosition(dataNode->id));  // Populates nodeViewCache_
+	}
 
-		// Track if this node's parent is expanded (to draw boundary later)
-		if (dataNode->parentId != -1 && layoutEngine->IsExpanded(dataNode->parentId)) {
-			// Check if we've already added this parent
-			if (std::find(expandedParentIds.begin(), expandedParentIds.end(), dataNode->parentId) == expandedParentIds.end()) {
-				expandedParentIds.push_back(dataNode->parentId);
-			}
+	// Expanded parent nodes whose subgraph boundary may fall in this tile.
+	std::vector<int> expandedParentIds(layoutEngine->expandedNodes_.begin(), layoutEngine->expandedNodes_.end());
+
+	// The subgraph boundary box is computed from all of an expanded parent's child views, but the culled
+	// loop above only synced children that overlap this tile. Sync every expanded parent's children so
+	// the boundary box is correct even when some children fall outside the tile.
+	for (int parentId : expandedParentIds) {
+		const GraphData::Node* parent = dataModel->GetNode(parentId);
+		if (!parent) continue;
+		for (int childId : parent->childNodeIds) {
+			const GraphData::Node* child = dataModel->GetNode(childId);
+			if (child && layoutEngine->HasNodePosition(childId))
+				GetNodeView(*child, layoutEngine->GetNodePosition(childId));
 		}
 	}
 
@@ -687,6 +703,22 @@ namespace ImGui
 			auto dstPortIt = inputPortPositions.find({dstNodeId, dstPort});
 			if (dstPortIt != inputPortPositions.end()) {
 				routePoints.back() = dstPortIt->second;
+			}
+
+			// Cull edges whose route bounding box doesn't overlap this tile, so each tile only builds
+			// the edges that can appear in it. The margin covers the ~50px control-point offset the
+			// GPU adds when curving the polyline.
+			if (use_culling) {
+				ImVec2 bbMin = routePoints[0], bbMax = routePoints[0];
+				for (const ImVec2& p : routePoints) {
+					bbMin.x = ImMin(bbMin.x, p.x); bbMin.y = ImMin(bbMin.y, p.y);
+					bbMax.x = ImMax(bbMax.x, p.x); bbMax.y = ImMax(bbMax.y, p.y);
+				}
+				const float edgeCullMargin = 64.0f;
+				bbMin.x -= edgeCullMargin; bbMin.y -= edgeCullMargin;
+				bbMax.x += edgeCullMargin; bbMax.y += edgeCullMargin;
+				if (!culling_rect_.Overlaps(ImRect(bbMin, bbMax)))
+					continue;
 			}
 
 			// Default color (check cached connections for hover state)

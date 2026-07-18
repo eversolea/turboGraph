@@ -460,8 +460,7 @@ void GPURenderer::RenderEdgesGPUBuild(const std::vector<GPUConnectionData>& conn
     }
     uint32_t totalVertices = currentOffset;
 
-    // Grow the vertex buffer from the ACTUAL tessellated total (short/culled edges cost almost nothing).
-    // 2x overshoot so we don't reallocate every frame.
+    // Grow the vertex buffer to fit the tessellated total (2x overshoot to avoid frequent reallocation).
     if (totalVertices > maxVertices_) {
         maxVertices_ = (size_t)totalVertices * 2;
         glBindBuffer(GL_SHADER_STORAGE_BUFFER, edgeVertexBuffer_);
