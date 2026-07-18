@@ -1317,4 +1317,21 @@ void GraphView::DragSelectedNodes(ImVec2 worldDelta)
 	}
 }
 
+void GraphView::DragSubgraph(int parentId, ImVec2 worldDelta)
+{
+	if (!dataModel) return;
+	const GraphData::Node* parent = dataModel->GetNode(parentId);
+	if (!parent) return;
+
+	for (int childId : parent->childNodeIds) {
+		auto it = nodeViewCache_.find(childId);
+		if (it == nodeViewCache_.end() || !it->second) continue;
+		NodeView* node = it->second;
+		node->TranslateNode(worldDelta, false);
+		if (layoutEngine) {
+			layoutEngine->nodePositions_[childId] = node->area_node_.Min;
+		}
+	}
+}
+
 }  // namespace ImGui

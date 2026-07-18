@@ -130,6 +130,11 @@ public:
     // to. Returns (0,0) if unknown.
     ImVec2 GetFixedHome(int nodeId) const;
 
+    // Update a node's fixed home (and its live particle position) - used when the user drags a node
+    // or a whole subgraph, so the SPH springs pull toward the new location instead of snapping it
+    // back to the pre-drag slot. No-op if the node isn't a particle. Safe to call while settled.
+    void SetHome(int nodeId, ImVec2 home);
+
     // Wake the sim for a second settle pass (e.g. collapse phase 2: after children are removed,
     // let neighbors spring the rest of the way to their fixed homes). Marks the given subset active.
     void ReKick(const std::vector<int>& activeSubset) { SetActiveSubset(activeSubset); Kick(); }

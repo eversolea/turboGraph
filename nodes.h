@@ -555,6 +555,10 @@ namespace ImGui
 		void ClearSelection();
 		void DragSelectedNodes(ImVec2 worldDelta);
 
+		// Translate every child of an expanded subgraph by worldDelta (drag the whole subgraph as a
+		// unit). Updates both the NodeView geometry and the LayoutEngine position source-of-truth.
+		void DragSubgraph(int parentId, ImVec2 worldDelta);
+
 		// Internal rendering
 		void ProcessNodes();
 		void ProcessContextMenu();

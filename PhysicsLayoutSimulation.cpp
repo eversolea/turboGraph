@@ -397,6 +397,23 @@ ImVec2 PhysicsLayoutSimulation::GetFixedHome(int nodeId) const {
     return (it != fixedHomes_.end()) ? it->second : ImVec2(0.0f, 0.0f);
 }
 
+void PhysicsLayoutSimulation::SetHome(int nodeId, ImVec2 home) {
+    if (!isSupported_) return;
+    fixedHomes_[nodeId] = home;
+
+    // Also move the live particle's pos + home so the spring targets the new spot (the node was
+    // just dragged there). Single-particle SSBO write; cheap.
+    int slot = GetParticleSlot(nodeId);
+    if (slot < 0) return;
+    Particle p{};
+    glBindBuffer(GL_SHADER_STORAGE_BUFFER, particleBuffer_);
+    glGetBufferSubData(GL_SHADER_STORAGE_BUFFER, slot * sizeof(Particle), sizeof(Particle), &p);
+    p.home = home;
+    p.pos  = home;
+    p.vel  = ImVec2(0.0f, 0.0f);
+    glBufferSubData(GL_SHADER_STORAGE_BUFFER, slot * sizeof(Particle), sizeof(Particle), &p);
+}
+
 void PhysicsLayoutSimulation::SnapSettledToHome(float threshold) {
     if (!isSupported_ || particleCount_ == 0) return;
 

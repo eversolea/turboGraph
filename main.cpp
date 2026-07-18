@@ -357,6 +357,9 @@ int main(int, char**)
     // re-bake (which happens at the top of the NEXT frame). Without it, the settle frame shows the
     // still-hole-punched tiles with the overlay already off -> a one-frame empty parent + stray edges.
     bool physicsOverlayLinger = false;
+    // Subgraph drag: when a left-drag starts on a subgraph boundary's empty area (not on a node),
+    // the whole subgraph moves as a unit. Holds the parent id being dragged (-1 = none).
+    int draggedSubgraphId = -1;
     // State captured when an expand/collapse animation begins, consumed once on settle to commit
     // the animated positions into the layout (tiles + hit-test).
     bool physicsCommitPending = false;
@@ -429,8 +432,8 @@ int main(int, char**)
             dataModel = new GraphData::DataModel();
             //dataModel->CreateNodesGrid(200000);  // 1000 nodes, 33 per row
             //dataModel->CreateTestHierarchy();  // Simple test: 3 roots + 4 children
-            dataModel->CreateLargeTestHierarchy();  // Larger test: 900 nodes, CNN+Transformer+FPN
-            //dataModel->CreateLargeWideTestHierarchy();  // Wide test: ~1000 nodes, 10-15 per layer
+            //dataModel->CreateLargeTestHierarchy();  // Larger test: 900 nodes, CNN+Transformer+FPN
+            dataModel->CreateLargeWideTestHierarchy();  // Wide test: ~1000 nodes, 10-15 per layer
             //dataModel->CreateLongEdgeTest();  // Minimal: 40-node chain + long skip edge (tests polyline subsampling)
 
             // Step 2: Create layout engine and compute positions
@@ -1020,15 +1023,59 @@ int main(int, char**)
                             needsRender = true;
                         }
                     } else {
-                        // Clicked empty space - clear selection
-                        graphView.ClearSelection();
+                        // No node under cursor. If it's inside a subgraph boundary's empty area,
+                        // arm a whole-subgraph drag; otherwise clear selection.
+                        int boundaryId = graphView.GetExpandedSubgraphAt(mouseWorld);
+                        if (boundaryId != -1) {
+                            draggedSubgraphId = boundaryId;  // topmost boundary (z-order aware)
+                        } else {
+                            graphView.ClearSelection();
+                        }
                         needsRender = true;
                     }
                 }
             }
 
-            // Drag selected nodes (Left mouse drag)
-            if (ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+            // Release ends any subgraph drag.
+            if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+                draggedSubgraphId = -1;
+            }
+
+            // Drag the whole subgraph (left-drag started on its boundary's empty area).
+            if (draggedSubgraphId != -1 && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+                ImVec2 mouseDelta = ImGui::GetIO().MouseDelta / cameraZoom;
+
+                // Snapshot the subgraph's children old positions for dirty-region tracking.
+                std::map<int, ImVec2> oldPositions;
+                const GraphData::Node* sg = dataModel->GetNode(draggedSubgraphId);
+                if (sg) {
+                    for (int cid : sg->childNodeIds) {
+                        if (layoutEngine->HasNodePosition(cid))
+                            oldPositions[cid] = layoutEngine->GetNodePosition(cid);
+                    }
+                }
+
+                graphView.DragSubgraph(draggedSubgraphId, mouseDelta);
+
+                // Update the sim homes so the SPH springs pull toward the dragged-to spot, not the
+                // pre-drag slot. (All-collapsed hard-resets homes to Sugiyama, so this isn't permanent.)
+                if (sg) {
+                    for (int cid : sg->childNodeIds) {
+                        if (layoutEngine->HasNodePosition(cid))
+                            physicsSim.SetHome(cid, layoutEngine->GetNodePosition(cid));
+                    }
+                }
+
+                std::vector<ImRect> changedRegions = layoutEngine->GetChangedRegions(oldPositions, dataModel->GetConnections());
+                for (const ImRect& region : changedRegions) {
+                    tileCache.MarkDirty(region);
+                }
+                nodesDirty = true;
+                isInteracting = true;
+                needsRender = true;
+            }
+            // Drag selected nodes (Left mouse drag) - only when not dragging a whole subgraph.
+            else if (ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
                 ImVec2 mouseDelta = ImGui::GetIO().MouseDelta / cameraZoom;
 
                 // Track old positions of selected nodes before dragging
@@ -1040,6 +1087,12 @@ int main(int, char**)
                 }
 
                 graphView.DragSelectedNodes(mouseDelta);
+
+                // Update sim homes for the dragged nodes so the SPH springs target the new spot.
+                for (const auto& [id, oldPos] : oldPositions) {
+                    if (layoutEngine->HasNodePosition(id))
+                        physicsSim.SetHome(id, layoutEngine->GetNodePosition(id));
+                }
 
                 // Mark tiles dirty that contain moved nodes + their edges (not all visible tiles!)
                 std::vector<ImRect> changedRegions = layoutEngine->GetChangedRegions(oldPositions, dataModel->GetConnections());
