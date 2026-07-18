@@ -51,9 +51,15 @@ void TileCache::AllocateTile(Tile* tile) {
     glGenFramebuffers(1, &tile->fbo);
     glGenTextures(1, &tile->texture);
 
-    // Configure texture
+    // Configure texture.
+    // 16-bit RGB565 (2 bytes/pixel) instead of the old 32-bit SRGB8_ALPHA8 (4 bytes/pixel): halves tile
+    // memory (256MB -> 128MB per 8192^2 tile) with no change to tiling/render/composite. Safe to drop
+    // alpha: tiles are cleared opaque and tile the world with no gaps, so the composite blit never uses
+    // the tile's own alpha. NOTE: there is no 16-bit sRGB format, so this is a LINEAR store - the GPU no
+    // longer does the sRGB->linear convert on sample that SRGB8_ALPHA8 gave us, so colors may look slightly
+    // brighter/flatter. If banding or the color shift is objectionable, switch to GL_RGBA4 (still 2 bytes).
     glBindTexture(GL_TEXTURE_2D, tile->texture);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_SRGB8_ALPHA8, TILE_SIZE, TILE_SIZE, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB565, TILE_SIZE, TILE_SIZE, 0, GL_RGB, GL_UNSIGNED_SHORT_5_6_5, NULL);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);

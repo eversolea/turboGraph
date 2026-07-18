@@ -196,7 +196,7 @@ int CheckTileSafety(int width, int height, const char* context = "layout", stati
     }
 
     // Calculate tile memory: TILE_SIZE^2 pixels × 4 bytes (RGBA)
-    const float TILE_SIZE_GB = (TileCache::TILE_SIZE * TileCache::TILE_SIZE * 4.0f) / (1024.0f * 1024.0f * 1024.0f);
+    const float TILE_SIZE_GB = (TileCache::TILE_SIZE * TileCache::TILE_SIZE * 2.0f) / (1024.0f * 1024.0f * 1024.0f);  // 2 bytes/px (RGB565)
 
     int tilesX = width / TileCache::TILE_SIZE;
     int tilesY = height / TileCache::TILE_SIZE;
@@ -430,9 +430,9 @@ int main(int, char**)
 
             // Step 1: Create data model (simulated backend)
             dataModel = new GraphData::DataModel();
-            dataModel->CreateNodesGrid(200000);  // 1000 nodes, 33 per row
+            //dataModel->CreateNodesGrid(200000);  // 1000 nodes, 33 per row
             //dataModel->CreateTestHierarchy();  // Simple test: 3 roots + 4 children
-            //dataModel->CreateLargeTestHierarchy();  // Larger test: 900 nodes, CNN+Transformer+FPN
+            dataModel->CreateLargeTestHierarchy();  // Larger test: 900 nodes, CNN+Transformer+FPN
             //dataModel->CreateLargeWideTestHierarchy();  // Wide test: ~1000 nodes, 10-15 per layer
             //dataModel->CreateLongEdgeTest();  // Minimal: 40-node chain + long skip edge (tests polyline subsampling)
 
@@ -444,11 +444,11 @@ int main(int, char**)
                 50.0f,   // horizontalSpacing (used for layerSpacing = 2x)
                 50.0f    // verticalSpacing (gap between nodes in same layer)
             );
-            layoutEngine->SetNodesPerRow(447); //For Grid
+            //layoutEngine->SetNodesPerRow(447); //For Grid
 
             // Choose layout algorithm:
-            layoutEngine->ComputeLayout(*dataModel);          // Grid layout (simple, fast)
-            //layoutEngine->ComputeLayoutLayered(*dataModel);  // Layered layout (hierarchical, reduces crossings)
+            //layoutEngine->ComputeLayout(*dataModel);          // Grid layout (simple, fast)
+            layoutEngine->ComputeLayoutLayered(*dataModel);  // Layered layout (hierarchical, reduces crossings)
             layoutEngine->SetEdgeRenderMode(2);
 
             // Step 3: Set Architecture pointers
@@ -572,6 +572,10 @@ int main(int, char**)
         // Render dirty tiles
         if (anyTilesDirty) {
             ImVec4 bg = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
+            // Linearize the tile clear color to match the node/edge colors (see LinearizeForTile in
+            // nodes.cpp): RGB565 tiles store linear and skip the sRGB->linear convert the old format did,
+            // so bake pow(c,2.2) into the background too, or nodes would darken against a still-bright bg.
+            bg = ImVec4(powf(bg.x, 2.2f), powf(bg.y, 2.2f), powf(bg.z, 2.2f), bg.w);
 
             // PROFILING: time the entire dirty-tile render loop
             auto profLoopStart = std::chrono::high_resolution_clock::now();
@@ -680,7 +684,7 @@ int main(int, char**)
         ImGui::NewFrame();
         ImGui::GetIO().DisplaySize = ImVec2((float)window_width, (float)window_height);
 
-        ImGui::Begin("Node Editor");
+        ImGui::Begin("Node Editor", nullptr, ImGuiWindowFlags_NoBringToFrontOnFocus);
 
         ImVec2 regionAvail = ImGui::GetContentRegionAvail();
 
@@ -949,6 +953,14 @@ int main(int, char**)
                                 const GraphData::Node* cn = dataModel->GetNode(cid);
                                 sizes[cid] = cn ? graphView.GetRenderedNodeSize(*cn, cpos)
                                                 : layoutEngine->GetNodeSize(cid);
+
+                                // DEBUG: log each child's mini-Sugiyama home slot + rendered size,
+                                // plus its layout box (slot -> slot+size) so we can see if two
+                                // siblings' boxes overlap even though their slots differ.
+                                printf("[EXPAND child] id=%d '%s' slot=(%.0f,%.0f) size=(%.0f,%.0f) box=[%.0f,%.0f -> %.0f,%.0f]\n",
+                                       cid, cn ? cn->name.c_str() : "?",
+                                       cpos.x, cpos.y, sizes[cid].x, sizes[cid].y,
+                                       cpos.x, cpos.y, cpos.x + sizes[cid].x, cpos.y + sizes[cid].y);
                             }
 
                             // Active subset = children + every node physically NEAR the parent.
@@ -1136,7 +1148,7 @@ int main(int, char**)
         static const int kMaxNudgeAllNodes = 50000;
         if (physicsSim.IsSupported() && ImGui::GetIO().KeyShift && ImGui::IsKeyPressed(ImGuiKey_P, false)) {
             if (physicsSim.GetParticleCount() < kMaxNudgeAllNodes) {
-                physicsSim.NudgeAll(400.0f);
+                physicsSim.NudgeAll(1500.0f);  // velocity impulse px/s; clamped by maxSpeed_(4000) + maxHomeDistance_(2500)
                 physicsActive = true;
             } else {
                 printf("P/NudgeAll skipped: %d nodes exceeds the %d-node cap for the full-graph SPH test\n",
@@ -1244,6 +1256,8 @@ int main(int, char**)
                     // Remove children from the sim + layout + view cache.
                     physicsSim.RemoveParticles(physicsCollapseChildIds);
                     for (int cid : physicsCollapseChildIds) {
+                        // Dirty the child's vacated tile so its baked body/edges clear on the next bake.
+                        tileCache.MarkDirty(layoutEngine->GetNodeBounds(cid));
                         layoutEngine->nodePositions_.erase(cid);
                         layoutEngine->nodeSizes_.erase(cid);
                         auto it = graphView.nodeViewCache_.find(cid);
@@ -1252,6 +1266,13 @@ int main(int, char**)
                             graphView.nodeViewCache_.erase(it);
                         }
                     }
+
+                    // Topology changed (children gone, edges now route to the collapsed parent). Invalidate
+                    // the edge cache NOW - otherwise a phase-2 re-bake still holds the old child-routed
+                    // edges, and since the children are no longer in the animated set they aren't hole-
+                    // punched, so they bake at their old positions -> the one-frame flash of stale child
+                    // edges at collapse settle. Rebuilt lazily on the next bake with parent-routed edges.
+                    graphView.connectionCacheValid_ = false;
 
                     // Re-inject the parent as a particle sitting exactly on its fixed home. This is
                     // what makes a later expand of this same parent treat it as a survivor instead
@@ -1345,14 +1366,14 @@ int main(int, char**)
 
         ImGui::Begin("FPS Counter");
         ImGui::Text("FPS: %.1f", ImGui::GetIO().Framerate);
-        ImGui::Text("Physics: %s (press P to nudge)", physicsActive ? "ACTIVE" : "settled");
+        ImGui::Text("Physics: %s", physicsActive ? "ACTIVE" : "settled");
 
         // Tile statistics (reuse worldSize from earlier in the loop)
         int allocatedTiles = tileCache.GetAllocatedTileCount();
         int visibleTileCount = tileCache.GetVisibleTiles(cameraOffset, cameraZoom,
                                                          nodeEditorSize, worldSize).size();
         ImGui::Text("Tiles: %d visible, %d allocated", visibleTileCount, allocatedTiles);
-        ImGui::Text("Memory: ~%.1f GB", allocatedTiles * 268.0f / 1024.0f);
+        ImGui::Text("Memory: ~%.1f GB", allocatedTiles * 134.0f / 1024.0f);  // ~134MB/tile at RGB565 (was 268 at RGBA8)
 
         ImGui::End();
 

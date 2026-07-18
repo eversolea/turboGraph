@@ -82,9 +82,12 @@ void main() {
     gl_Position = vec4(ndc, 0.0, 1.0);
 
     // Style (hardcoded for the skeleton; matches the CPU path's look closely enough).
+    // Colors are pre-linearized (pow(c,2.2)) to match the RGB565 tiles: the baked node colors got the
+    // same treatment (see LinearizeForTile in nodes.cpp), so the overlay must use the linearized values
+    // too or the animated nodes look brighter than the tiles they sit on. 0.30->0.0703, 0.50->0.2176.
     float titleH = min(nodeSize.y * 0.3, 18.0);
-    vColor          = vec4(0.30, 0.30, 0.30, 0.90 * fade);
-    vTitleBarColor  = vec4(0.50, 0.50, 0.50, 0.90 * fade);
+    vColor          = vec4(0.0703, 0.0703, 0.0703, 0.90 * fade);
+    vTitleBarColor  = vec4(0.2176, 0.2176, 0.2176, 0.90 * fade);
     vLocalPos       = corner;
     vPixelPos       = corner * nodeSize;   // frag SDF works in node-local pixels
     vNodeSize       = nodeSize;

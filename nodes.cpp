@@ -8,6 +8,17 @@
 
 namespace ImGui
 {
+    // Pre-linearize a color for the RGB565 tiles. The old tile format (GL_SRGB8_ALPHA8) converted
+    // sRGB->linear when sampled during compositing, which darkens mid-tones; RGB565 stores linear and
+    // does NO conversion, so baked colors read brighter/flatter. Baking pow(c, 2.2) into the color
+    // values reproduces that darkening so tile content looks ~like it did before. Whites/blacks are
+    // unchanged (only mid-tones move); alpha is left alone. Approximate (2.2 gamma vs true sRGB curve)
+    // and does not affect RGB565's separate 5-6 bit banding. Apply ONLY to tile-baked colors - overlay
+    // colors draw to the sRGB-ish default framebuffer and never shifted.
+    static inline ImVec4 LinearizeForTile(const ImVec4& c) {
+        return ImVec4(powf(c.x, 2.2f), powf(c.y, 2.2f), powf(c.z, 2.2f), c.w);
+    }
+
     template<int n>
     struct BezierWeights
     {
@@ -689,6 +700,14 @@ namespace ImGui
 		gpuRenderer_->BuildTextChars(dataNode->name.c_str(),
 		                             ImVec2(livePos.x + 8.0f, livePos.y + 4.0f), color, out);
 
+		// "+" symbol for expandable (collapsed) parent nodes - matches the tile path (nodes.cpp text loop).
+		// Positioned at the right of the title bar; livePos is the live top-left, so offset by node width.
+		if (!dataNode->childNodeIds.empty() && layoutEngine && !layoutEngine->IsExpanded(nodeId)) {
+			float plusX = livePos.x + node->area_node_.GetWidth() - 20.0f;  // 20px from right edge
+			float plusY = livePos.y + 4.0f;                                // same Y as title
+			gpuRenderer_->BuildTextChars("+", ImVec2(plusX, plusY), color, out);
+		}
+
 		// Input connector labels
 		for (int i = 0; i < node->inputs_.size(); ++i) {
 			const NodesInput* input = node->inputs_[i];
@@ -798,7 +817,12 @@ namespace ImGui
 	scale_ = 1.0f;
 	culling_rect_ = tile->worldBounds;
 
-	// Populate node cache and track expanded parents (needed by both GPU and CPU paths)
+	// Populate node cache and track expanded parents (needed by both GPU and CPU paths).
+	// NOTE: this syncs ALL active nodes, not just this tile's. It looks wasteful (the render loops cull
+	// afterward), but it is REQUIRED for correctness: BuildEdgeRenderCache and the subgraph-boundary box
+	// read connector/child positions out of nodeViewCache_, so the cache must be fully populated before
+	// they run. A per-tile cull here (tried, reverted) left the edge cache built against a half-empty
+	// nodeViewCache_ -> missing edges, and skipped nodes straddling a tile seam -> half-drawn nodes.
 	std::vector<const GraphData::Node*> activeNodes = layoutEngine->GetActiveNodes(*dataModel);
 	std::vector<int> expandedParentIds;  // Track expanded parent nodes for subgraph boundaries
 
@@ -927,11 +951,11 @@ namespace ImGui
 			nodeData.pos = node->area_node_.Min;
 			nodeData.size = node->area_node_.GetSize();
 
-			// Node body color (dark gray)
-			nodeData.color = ImGui::ColorConvertFloat4ToU32(ImVec4(0.3f, 0.3f, 0.3f, 0.9f));
+			// Node body color (dark gray). Linearized for the RGB565 tiles (see LinearizeForTile).
+			nodeData.color = ImGui::ColorConvertFloat4ToU32(LinearizeForTile(ImVec4(0.3f, 0.3f, 0.3f, 0.9f)));
 
 			// Title bar color (lighter gray, matching ImGui style)
-			nodeData.titleBarColor = ImGui::ColorConvertFloat4ToU32(ImVec4(0.5f, 0.5f, 0.5f, 0.9f));
+			nodeData.titleBarColor = ImGui::ColorConvertFloat4ToU32(LinearizeForTile(ImVec4(0.5f, 0.5f, 0.5f, 0.9f)));
 
 			// Title bar height (same calculation as ImGui: title_height_ = ImGuiNodesTitleHight * area_name_.GetHeight())
 			nodeData.titleBarHeight = node->title_height_;
@@ -1152,7 +1176,7 @@ namespace ImGui
 
 		// Render subgraph bounds (if any)
 		if (!subgraphBounds.empty()) {
-			ImU32 outlineColor = ImGui::ColorConvertFloat4ToU32(ImVec4(0.2f, 0.3f, 0.8f, 0.6f));
+			ImU32 outlineColor = ImGui::ColorConvertFloat4ToU32(LinearizeForTile(ImVec4(0.2f, 0.3f, 0.8f, 0.6f)));
 			gpuRenderer_->RenderSubgraphBounds(subgraphBounds, culling_rect_, world_shift_, scale_,
 			                                    outlineColor, 3.0f / scale_);
 		}
