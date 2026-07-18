@@ -248,8 +248,12 @@ void TileCache::SetMemoryLimits(float maxOurProcessGB, float totalSystemRAM_GB) 
     maxOurProcessGB_ = maxOurProcessGB;
     totalSystemRAM_GB_ = totalSystemRAM_GB;
 
-    // Also set safeTileLimit as fallback (for non-Windows or if checks fail)
-    safeTileLimit_ = (int)(maxOurProcessGB / (268.0f / 1024.0f));
+    // Also set safeTileLimit as fallback (for non-Windows or if checks fail).
+    // Derive per-tile MB from the actual format (2 bytes/px for RGB565) rather than a magic number,
+    // so it tracks the tile format. Was hardcoded 268MB (RGBA8); RGB565 tiles are ~half that, so the
+    // old value under-counted and needlessly capped the tile limit at ~half what RAM could hold.
+    const float tileMB = (TILE_SIZE * (float)TILE_SIZE * 2.0f) / (1024.0f * 1024.0f);
+    safeTileLimit_ = (int)(maxOurProcessGB / (tileMB / 1024.0f));
 
     printf("TileCache: Memory limits configured\n");
     printf("  Estimated max tiles: ~%d tiles\n", safeTileLimit_);

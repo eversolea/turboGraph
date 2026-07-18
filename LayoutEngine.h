@@ -57,7 +57,7 @@ public:
     ~LayoutEngine() = default;
 
     // Grid layout - simple positioning in rows and columns
-    void ComputeLayout(const GraphData::DataModel& model);
+    void ComputeGridLayout(const GraphData::DataModel& model);
 
     // Layered layout - hierarchical layout following edge direction
     // Based on simplified Sugiyama algorithm (topological sort + crossing reduction)
@@ -95,7 +95,7 @@ public:
 
     // Configuration (for grid layout)
     void SetGridParameters(float nodeW, float nodeH, float hSpacing, float vSpacing);
-    void SetNodesPerRow(int perRow) { nodesPerRow_ = perRow; }
+    void SetGridNodesPerRow(int perRow) { nodesPerRow_ = perRow; }
 
     // A directed edge between two active node ids (after any substitution the caller did).
     struct LayoutEdge { int src; int dst; };

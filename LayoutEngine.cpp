@@ -61,7 +61,7 @@ static float CalculateNodeWidth(const GraphData::Node& node, float minWidth = 15
     return std::max(minWidth, calculatedWidth);
 }
 
-void LayoutEngine::ComputeLayout(const GraphData::DataModel& model) {
+void LayoutEngine::ComputeGridLayout(const GraphData::DataModel& model) {
     auto start = std::chrono::high_resolution_clock::now();
 
     nodePositions_.clear();

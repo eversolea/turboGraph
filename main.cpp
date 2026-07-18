@@ -430,9 +430,9 @@ int main(int, char**)
 
             // Step 1: Create data model (simulated backend)
             dataModel = new GraphData::DataModel();
-            //dataModel->CreateNodesGrid(200000);  // 1000 nodes, 33 per row
+            dataModel->CreateNodesGrid(300000);  
             //dataModel->CreateTestHierarchy();  // Simple test: 3 roots + 4 children
-            dataModel->CreateLargeTestHierarchy();  // Larger test: 900 nodes, CNN+Transformer+FPN
+            //dataModel->CreateLargeTestHierarchy();  // Larger test: 900 nodes, CNN+Transformer+FPN
             //dataModel->CreateLargeWideTestHierarchy();  // Wide test: ~1000 nodes, 10-15 per layer
             //dataModel->CreateLongEdgeTest();  // Minimal: 40-node chain + long skip edge (tests polyline subsampling)
 
@@ -444,11 +444,12 @@ int main(int, char**)
                 50.0f,   // horizontalSpacing (used for layerSpacing = 2x)
                 50.0f    // verticalSpacing (gap between nodes in same layer)
             );
-            //layoutEngine->SetNodesPerRow(447); //For Grid
 
+             
             // Choose layout algorithm:
-            //layoutEngine->ComputeLayout(*dataModel);          // Grid layout (simple, fast)
-            layoutEngine->ComputeLayoutLayered(*dataModel);  // Layered layout (hierarchical, reduces crossings)
+            layoutEngine->ComputeGridLayout(*dataModel);          // Grid layout (simple, fast)
+            layoutEngine->SetGridNodesPerRow(547);                    // Parameter for For Grid
+            //layoutEngine->ComputeLayoutLayered(*dataModel);  // Layered layout (hierarchical, reduces crossings)
             layoutEngine->SetEdgeRenderMode(2);
 
             // Step 3: Set Architecture pointers
