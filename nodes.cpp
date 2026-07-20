@@ -2,6 +2,7 @@
 #include "nodes.h"
 #include "TileCache.h"
 #include "GPURenderer.h"
+#include "Debug.h"
 #include <algorithm>
 #include <unordered_map>
 #include <chrono>
@@ -582,8 +583,7 @@ namespace ImGui
 		//	node->DrawNode(draw_list, offset, scale_);
 		//}
 
-#ifndef NDEBUG
-		if (use_culling && nodes_culled > 0)
+		if (gDebugEnabled && use_culling && nodes_culled > 0)
 		{
 			// Debug: print culling stats (only first time to avoid spam)
 			static int debug_count = 0;
@@ -595,7 +595,6 @@ namespace ImGui
 					   culling_rect_.Max.x, culling_rect_.Max.y);
 			}
 		}
-#endif
 
 		ImGui::SetWindowFontScale(1.0f);
 

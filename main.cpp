@@ -1,6 +1,5 @@
 
 #define IMGUI_DEFINE_MATH_OPERATORS
-#define debug 0  // Enable debug features
 
 #include <imgui.h>
 #include <imgui_impl_sdl2.h>
@@ -24,11 +23,17 @@
 #include <limits>
 #include <algorithm>
 #include <chrono>
+#include <string>
+#include <cstdlib>  // atoi
 #include "TileCache.h"
 #include "nodes.h" //Also includes DataMOdel.h and LayoutEngine.h
 #include "GLFunctions.h"
 #include "GPURenderer.h"
 #include "PhysicsLayoutSimulation.h"
+#include "Debug.h"
+
+// Verbose debug output (prints, profiling, layout-engine detail dumps). Off unless --debug is passed.
+bool gDebugEnabled = false;
 
 #ifdef _WIN32
 #include <psapi.h>
@@ -247,8 +252,82 @@ void RecalculateMinZoom(float& minZoom, float& currentCameraZoom, ImVec2 viewpor
     currentCameraZoom = ImMax(currentCameraZoom, minZoom);
 }
 
-int main(int, char**)
+// Command-line configuration for the graph viewer. Populated by ParseArgs() from argv; the setup code
+// below reads these instead of hardcoded values.
+struct AppConfig {
+    bool gpuRendering = true;         // --gpu on|off
+    int  edgeRenderMode = 2;          // --curve 0..3 (0=BezierDirect,1=Polyline,2=CatmullRom,3=BezierChain)
+    // Dataset: one of the four test hierarchies, or the grid. "grid" also honors gridNodeCount.
+    enum class Dataset { TestHierarchy, LargeTestHierarchy, LargeWideTestHierarchy, LongEdgeTest, Grid };
+    Dataset dataset = Dataset::LargeTestHierarchy;
+    int  gridNodeCount = 300000;      // --nodes N (only used when --data grid)
+    bool debug = false;               // --debug: verbose prints, profiling, layout detail dumps
+};
+
+static void PrintUsage(const char* exe) {
+    printf("Usage: %s [options]\n", exe);
+    printf("  --gpu on|off            GPU rendering (default on)\n");
+    printf("  --curve 0..3            Edge curve type: 0=BezierDirect 1=Polyline 2=CatmullRom 3=BezierChain (default 2)\n");
+    printf("  --data <name>           Dataset: test | large | wide | longedge | grid (default large)\n");
+    printf("  --nodes N               Node count for --data grid (default 300000 - fine with usable memory of 10GB VRAM and 15GB RAM)\n");
+    printf("  --debug                 Enable verbose debug output + profiling (default off)\n");
+    printf("  --help                  Show this help and exit\n");
+}
+
+// Parse argv into cfg. Returns false if the program should exit (bad args or --help).
+static bool ParseArgs(int argc, char** argv, AppConfig& cfg) {
+    for (int i = 1; i < argc; i++) {
+        std::string a = argv[i];
+        auto next = [&](const char* name) -> const char* {
+            if (i + 1 >= argc) { printf("Error: %s requires a value\n", name); return nullptr; }
+            return argv[++i];
+        };
+        if (a == "--help" || a == "-h") { return false; }  // usage already printed at startup
+        else if (a == "--debug") { cfg.debug = true; }
+        else if (a == "--gpu") {
+            const char* v = next("--gpu"); if (!v) return false;
+            std::string s = v;
+            if (s == "on" || s == "1" || s == "true")       cfg.gpuRendering = true;
+            else if (s == "off" || s == "0" || s == "false") cfg.gpuRendering = false;
+            else { printf("Error: --gpu expects on|off (got '%s')\n", v); return false; }
+        }
+        else if (a == "--curve") {
+            const char* v = next("--curve"); if (!v) return false;
+            int m = atoi(v);
+            if (m < 0 || m > 3) { printf("Error: --curve expects 0..3 (got '%s')\n", v); return false; }
+            cfg.edgeRenderMode = m;
+        }
+        else if (a == "--data") {
+            const char* v = next("--data"); if (!v) return false;
+            std::string s = v;
+            if      (s == "test")     cfg.dataset = AppConfig::Dataset::TestHierarchy;
+            else if (s == "large")    cfg.dataset = AppConfig::Dataset::LargeTestHierarchy;
+            else if (s == "wide")     cfg.dataset = AppConfig::Dataset::LargeWideTestHierarchy;
+            else if (s == "longedge") cfg.dataset = AppConfig::Dataset::LongEdgeTest;
+            else if (s == "grid")     cfg.dataset = AppConfig::Dataset::Grid;
+            else { printf("Error: --data expects test|large|wide|longedge|grid (got '%s')\n", v); return false; }
+        }
+        else if (a == "--nodes") {
+            const char* v = next("--nodes"); if (!v) return false;
+            int n = atoi(v);
+            if (n < 1) { printf("Error: --nodes expects a positive integer (got '%s')\n", v); return false; }
+            cfg.gridNodeCount = n;
+        }
+        else { printf("Error: unknown argument '%s'\n", a.c_str()); PrintUsage(argv[0]); return false; }
+    }
+    return true;
+}
+
+int main(int argc, char** argv)
 {
+    // Always show the available options first, regardless of how the program is invoked.
+    PrintUsage(argv[0]);
+
+    AppConfig cfg;
+    if (!ParseArgs(argc, argv, cfg))
+        return 0;  // --help or a parse error already printed a message
+    gDebugEnabled = cfg.debug;
+
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER | SDL_INIT_GAMECONTROLLER) != 0)
     {
         printf("Error: %s\n", SDL_GetError());
@@ -346,8 +425,8 @@ int main(int, char**)
     static LayoutEngine* layoutEngine = nullptr;
     static ImGui::GraphView graphView;
 
-    // GPU rendering configuration (set to true to enable GPU-accelerated rendering)
-    bool useGPURendering = true;  // Enable GPU rendering
+    // GPU rendering configuration (from --gpu on|off).
+    bool useGPURendering = cfg.gpuRendering;
     GPURenderer gpuRenderer;
 
     // GPU physics layout simulation (SPH skeleton: press P to nudge nodes off-home).
@@ -428,13 +507,16 @@ int main(int, char**)
             ImGui_ImplSDL2_NewFrame();
             ImGui::NewFrame();
 
-            // Step 1: Create data model (simulated backend)
+            // Step 1: Create data model (from --data, and --nodes for the grid).
             dataModel = new GraphData::DataModel();
-            //dataModel->CreateNodesGrid(300000);  
-            //dataModel->CreateTestHierarchy();  // Simple test: 3 roots + 4 children
-            dataModel->CreateLargeTestHierarchy();  // Larger test: 900 nodes, CNN+Transformer+FPN
-            //dataModel->CreateLargeWideTestHierarchy();  // Wide test: ~1000 nodes, 10-15 per layer
-            //dataModel->CreateLongEdgeTest();  // Minimal: 40-node chain + long skip edge (tests polyline subsampling)
+            bool useGrid = (cfg.dataset == AppConfig::Dataset::Grid);
+            switch (cfg.dataset) {
+                case AppConfig::Dataset::TestHierarchy:          dataModel->CreateTestHierarchy(); break;
+                case AppConfig::Dataset::LargeTestHierarchy:     dataModel->CreateLargeTestHierarchy(); break;
+                case AppConfig::Dataset::LargeWideTestHierarchy: dataModel->CreateLargeWideTestHierarchy(); break;
+                case AppConfig::Dataset::LongEdgeTest:           dataModel->CreateLongEdgeTest(); break;
+                case AppConfig::Dataset::Grid:                   dataModel->CreateNodesGrid(cfg.gridNodeCount); break;
+            }
 
             // Step 2: Create layout engine and compute positions
             layoutEngine = new LayoutEngine();
@@ -445,12 +527,14 @@ int main(int, char**)
                 50.0f    // verticalSpacing (gap between nodes in same layer)
             );
 
-             
-            // Choose layout algorithm:
-            //layoutEngine->ComputeGridLayout(*dataModel);          // Grid layout (simple, fast)
-            layoutEngine->SetGridNodesPerRow(547);                    // Parameter for For Grid
-            layoutEngine->ComputeLayoutLayered(*dataModel);  // Layered layout (hierarchical, reduces crossings)
-            layoutEngine->SetEdgeRenderMode(2);
+            // Choose layout algorithm: grid dataset uses the fast grid layout; everything else is layered.
+            if (useGrid) {
+                layoutEngine->SetGridNodesPerRow(std::sqrt(cfg.gridNodeCount));
+                layoutEngine->ComputeGridLayout(*dataModel);
+            } else {
+                layoutEngine->ComputeLayoutLayered(*dataModel);  // hierarchical, reduces crossings
+            }
+            layoutEngine->SetEdgeRenderMode(cfg.edgeRenderMode);
 
             // Step 3: Set Architecture pointers
             graphView.SetDataModel(dataModel);
@@ -523,13 +607,13 @@ int main(int, char**)
             //   Using window size since GetContentRegionAvail() isn't reliable during setup
             RecalculateMinZoom(minZoom, cameraZoom, ImVec2((float)window_width, (float)window_height), width, height);
             cameraZoom = minZoom;  // Force initial zoom to show entire graph
-#ifndef NDEBUG
-            printf("Window size: %dx%d, World size: %dx%d\n", window_width, window_height, width, height);
-            printf("World size from LayoutEngine: %dx%d\n", width, height);
-            printf("LayoutEngine bounds: Min(%.1f, %.1f) Max(%.1f, %.1f)\n",
-                   worldBounds.Min.x, worldBounds.Min.y, worldBounds.Max.x, worldBounds.Max.y);
-            printf("Initial camera zoom: %.2f\n", cameraZoom);
-#endif
+            if (gDebugEnabled) {
+                printf("Window size: %dx%d, World size: %dx%d\n", window_width, window_height, width, height);
+                printf("World size from LayoutEngine: %dx%d\n", width, height);
+                printf("LayoutEngine bounds: Min(%.1f, %.1f) Max(%.1f, %.1f)\n",
+                       worldBounds.Min.x, worldBounds.Min.y, worldBounds.Max.x, worldBounds.Max.y);
+                printf("Initial camera zoom: %.2f\n", cameraZoom);
+            }
 
             // Mark all tiles dirty for initial render
             tileCache.MarkAllDirty();
@@ -547,17 +631,17 @@ int main(int, char**)
         ImVec2 worldSize = ImVec2((float)width, (float)height);
         std::vector<Tile*> visibleTiles = tileCache.GetVisibleTiles(cameraOffset, cameraZoom, nodeEditorSize, worldSize);
 
-#ifndef NDEBUG
         // Debug: Print visible tiles and camera state during interaction
-        static int lastVisibleCount = -1;
-        static float lastZoom = -1.0f;
-        if ((int)visibleTiles.size() != lastVisibleCount || fabs(cameraZoom - lastZoom) > 0.01f) {
-            printf("Visible tiles: %d, Zoom: %.2f, CameraOffset: (%.0f, %.0f)\n",
-                   (int)visibleTiles.size(), cameraZoom, cameraOffset.x, cameraOffset.y);
-            lastVisibleCount = (int)visibleTiles.size();
-            lastZoom = cameraZoom;
+        if (gDebugEnabled) {
+            static int lastVisibleCount = -1;
+            static float lastZoom = -1.0f;
+            if ((int)visibleTiles.size() != lastVisibleCount || fabs(cameraZoom - lastZoom) > 0.01f) {
+                printf("Visible tiles: %d, Zoom: %.2f, CameraOffset: (%.0f, %.0f)\n",
+                       (int)visibleTiles.size(), cameraZoom, cameraOffset.x, cameraOffset.y);
+                lastVisibleCount = (int)visibleTiles.size();
+                lastZoom = cameraZoom;
+            }
         }
-#endif
 
         // Check if any visible tiles are dirty AND can be rendered
         bool anyTilesDirty = false;
@@ -663,12 +747,14 @@ int main(int, char**)
 
             auto profLoopEnd = std::chrono::high_resolution_clock::now();
             long long profLoopMs = std::chrono::duration_cast<std::chrono::milliseconds>(profLoopEnd - profLoopStart).count();
-            printf("[PROFILE] Dirty-tile loop: %lld ms total | %d tiles | RenderToTile sum: %lld ms | overhead (alloc/ImGui/FBO): %lld ms\n",
-                   profLoopMs, profTilesRendered, profRenderToTileUs / 1000,
-                   profLoopMs - (profRenderToTileUs / 1000));
+            if (gDebugEnabled) {
+                printf("[PROFILE] Dirty-tile loop: %lld ms total | %d tiles | RenderToTile sum: %lld ms | overhead (alloc/ImGui/FBO): %lld ms\n",
+                       profLoopMs, profTilesRendered, profRenderToTileUs / 1000,
+                       profLoopMs - (profRenderToTileUs / 1000));
 
-            printf("Rendered %d dirty tiles (%d total allocated)\n",
-                   (int)visibleTiles.size(), tileCache.GetAllocatedTileCount());
+                printf("Rendered %d dirty tiles (%d total allocated)\n",
+                       (int)visibleTiles.size(), tileCache.GetAllocatedTileCount());
+            }
 
             // Post-render memory check: RAM can spike after batch allocation
             // Force check to detect if we need to start evicting next frame

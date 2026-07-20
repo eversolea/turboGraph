@@ -1,4 +1,5 @@
 #include "LayoutEngine.h"
+#include "Debug.h"
 #include <cstdio>
 #include <chrono>
 #include <algorithm>
@@ -13,6 +14,10 @@
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include <imgui.h>
 #include <imgui_internal.h>
+
+// Layout-detail debug print: in-degrees, layer assignment, dummy-node insertion, final layers.
+// Only emits when --debug is active (gDebugEnabled). Errors/warnings use plain printf and always show.
+#define LDBG(...) do { if (gDebugEnabled) printf(__VA_ARGS__); } while (0)
 
 // Helper function: Calculate node width based on text length
 static float CalculateNodeWidth(const GraphData::Node& node, float minWidth = 150.0f) {
@@ -73,7 +78,7 @@ void LayoutEngine::ComputeGridLayout(const GraphData::DataModel& model) {
     // Add padding around the entire layout
     float layoutPadding = 100.0f;
 
-    printf("\nComputeLayout: Calculating widths for %zu nodes\n", activeNodes.size());
+    LDBG("\nComputeLayout: Calculating widths for %zu nodes\n", activeNodes.size());
 
     // First pass: Calculate node sizes and organize by column
     int numRows = (activeNodes.size() + nodesPerRow_ - 1) / nodesPerRow_;
@@ -111,7 +116,7 @@ void LayoutEngine::ComputeGridLayout(const GraphData::DataModel& model) {
     auto end = std::chrono::high_resolution_clock::now();
     auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end - start);
 
-    printf("LayoutEngine: Computed layout for %zu active nodes in %lld ms\n",
+    LDBG("LayoutEngine: Computed layout for %zu active nodes in %lld ms\n",
            activeNodes.size(), duration.count());
 }
 
@@ -126,7 +131,7 @@ static void InsertDummyNodesForLongEdges(
     int& nextDummyId,
     const std::map<int, const GraphData::Node*>& nodeById)
 {
-    printf("\n=== Inserting Dummy Nodes for Long Edges ===\n");
+    LDBG("\n=== Inserting Dummy Nodes for Long Edges ===\n");
 
     // Collect all edges that need dummy nodes
     struct EdgeToSplit {
@@ -151,21 +156,21 @@ static void InsertDummyNodesForLongEdges(
             int span = dstLayer - srcLayer;
 
             if (span > 1) {
-                printf("  Found long edge: Node %d (layer %d) -> Node %d (layer %d), span=%d\n",
+                LDBG("  Found long edge: Node %d (layer %d) -> Node %d (layer %d), span=%d\n",
                        srcId, srcLayer, dstId, dstLayer, span);
                 edgesToSplit.push_back({srcId, dstId, srcLayer, dstLayer});
             }
         }
     }
 
-    printf("Total long edges to split: %zu\n", edgesToSplit.size());
+    LDBG("Total long edges to split: %zu\n", edgesToSplit.size());
 
     // Split each long edge by inserting dummy nodes
     for (const EdgeToSplit& edge : edgesToSplit) {
         int span = edge.dstLayer - edge.srcLayer;
         int numDummies = span - 1;  // Number of intermediate layers
 
-        printf("\n  Splitting edge %d->%d (span=%d, %d dummies needed)\n",
+        LDBG("\n  Splitting edge %d->%d (span=%d, %d dummies needed)\n",
                edge.srcId, edge.dstId, span, numDummies);
 
         // Create dummy node chain
@@ -184,7 +189,7 @@ static void InsertDummyNodesForLongEdges(
             dummyNodeById[dummy.id] = dummy;
             nodeLayers[dummy.id] = dummy.rank;
 
-            printf("    Created dummy %d at layer %d\n", dummy.id, dummy.rank);
+            LDBG("    Created dummy %d at layer %d\n", dummy.id, dummy.rank);
         }
 
         // Link the chain (update nextDummyId for all but last)
@@ -221,14 +226,14 @@ static void InsertDummyNodesForLongEdges(
         outgoing[dummyChain.back()].push_back(edge.dstId);
         incoming[edge.dstId].push_back(dummyChain.back());
 
-        printf("    Edge chain: %d", edge.srcId);
+        LDBG("    Edge chain: %d", edge.srcId);
         for (int dummyId : dummyChain) {
-            printf(" -> %d", dummyId);
+            LDBG(" -> %d", dummyId);
         }
-        printf(" -> %d\n", edge.dstId);
+        LDBG(" -> %d\n", edge.dstId);
     }
 
-    printf("\nTotal dummy nodes created: %zu\n", dummyNodes.size());
+    LDBG("\nTotal dummy nodes created: %zu\n", dummyNodes.size());
 }
 
 void LayoutEngine::ComputeLayoutLayered(const GraphData::DataModel& model) {
@@ -241,18 +246,18 @@ void LayoutEngine::ComputeLayoutLayered(const GraphData::DataModel& model) {
     std::vector<const GraphData::Node*> activeNodes = GetActiveNodes(model);
 
     if (activeNodes.empty()) {
-        printf("LayoutEngine: No active nodes to layout\n");
+        LDBG("LayoutEngine: No active nodes to layout\n");
         return;
     }
 
-#ifndef NDEBUG
-    printf("\n=== ComputeLayoutLayered Debug ===\n");
-    printf("Active nodes (%zu total):\n", activeNodes.size());
-    for (const GraphData::Node* node : activeNodes) {
-        printf("  Node %d: '%s' (parent=%d, expandable=%d)\n",
-               node->id, node->name.c_str(), node->parentId, node->isExpandable);
+    if (gDebugEnabled) {
+        LDBG("\n=== ComputeLayoutLayered Debug ===\n");
+        LDBG("Active nodes (%zu total):\n", activeNodes.size());
+        for (const GraphData::Node* node : activeNodes) {
+            LDBG("  Node %d: '%s' (parent=%d, expandable=%d)\n",
+                   node->id, node->name.c_str(), node->parentId, node->isExpandable);
+        }
     }
-#endif
 
     // Build the edge list for active nodes, applying connection substitution for expanded
     // nodes. Node adjacency (outgoing/incoming/nodeById) is rebuilt inside LayoutNodesInternal.
@@ -263,7 +268,7 @@ void LayoutEngine::ComputeLayoutLayered(const GraphData::DataModel& model) {
     }
 
     // Build edge lists with connection substitution for expanded nodes
-    printf("\nProcessing connections (with substitution for expanded nodes):\n");
+    LDBG("\nProcessing connections (with substitution for expanded nodes):\n");
     int connectionCount = 0;
     int substitutedCount = 0;
 
@@ -316,32 +321,30 @@ void LayoutEngine::ComputeLayoutLayered(const GraphData::DataModel& model) {
             const GraphData::Node* srcNode = nodeById[actualSrcNodeId];
             const GraphData::Node* dstNode = nodeById[actualDstNodeId];
 
-#ifndef NDEBUG
             if (srcSubstituted || dstSubstituted) {
-                printf("  [SUBSTITUTED] ");
+                LDBG("  [SUBSTITUTED] ");
                 substitutedCount++;
             } else {
-                printf("  ");
+                LDBG("  ");
             }
 
-            printf("%s (id=%d) -> %s (id=%d)",
+            LDBG("%s (id=%d) -> %s (id=%d)",
                    srcNode->name.c_str(), actualSrcNodeId,
                    dstNode->name.c_str(), actualDstNodeId);
 
             if (srcSubstituted) {
-                printf(" [src: %d->%d]", conn.sourceNodeId, actualSrcNodeId);
+                LDBG(" [src: %d->%d]", conn.sourceNodeId, actualSrcNodeId);
             }
             if (dstSubstituted) {
-                printf(" [dst: %d->%d]", conn.targetNodeId, actualDstNodeId);
+                LDBG(" [dst: %d->%d]", conn.targetNodeId, actualDstNodeId);
             }
-            printf("\n");
-#endif
+            LDBG("\n");
 
             edges.push_back({actualSrcNodeId, actualDstNodeId});
             connectionCount++;
         }
     }
-    printf("Total connections: %d (%d substituted)\n", connectionCount, substitutedCount);
+    LDBG("Total connections: %d (%d substituted)\n", connectionCount, substitutedCount);
 
     // Run the shared Sugiyama phases on the active graph, placed at world origin.
     LayoutResult result = LayoutNodesInternal(activeNodes, edges, ImVec2(0.0f, 0.0f));
@@ -350,7 +353,7 @@ void LayoutEngine::ComputeLayoutLayered(const GraphData::DataModel& model) {
 
     auto end = std::chrono::high_resolution_clock::now();
     auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end - start);
-    printf("LayoutEngine: Computed layered layout for %zu active nodes in %lld ms\n",
+    LDBG("LayoutEngine: Computed layered layout for %zu active nodes in %lld ms\n",
            activeNodes.size(), duration.count());
 }
 
@@ -383,31 +386,31 @@ LayoutEngine::LayoutResult LayoutEngine::LayoutNodesInternal(
     }
 
     // Phase 1: Layer Assignment (Topological Sort with Longest Path)
-    printf("\nPhase 1: Layer Assignment\n");
+    LDBG("\nPhase 1: Layer Assignment\n");
     std::map<int, int> nodeLayers;  // nodeId -> layer index
     std::map<int, int> inDegree;
 
     // Calculate in-degrees
-    printf("In-degrees:\n");
+    LDBG("In-degrees:\n");
     for (const GraphData::Node* node : activeNodes) {
         inDegree[node->id] = incoming[node->id].size();
-        printf("  Node %d (%s): in-degree=%d\n",
+        LDBG("  Node %d (%s): in-degree=%d\n",
                node->id, node->name.c_str(), inDegree[node->id]);
     }
 
     // BFS-based topological sort with layer assignment
     std::queue<int> queue;
-    printf("\nStarting nodes (in-degree = 0):\n");
+    LDBG("\nStarting nodes (in-degree = 0):\n");
     for (const GraphData::Node* node : activeNodes) {
         if (inDegree[node->id] == 0) {
             queue.push(node->id);
             nodeLayers[node->id] = 0;  // Start at layer 0
-            printf("  Node %d (%s) -> Layer 0\n", node->id, node->name.c_str());
+            LDBG("  Node %d (%s) -> Layer 0\n", node->id, node->name.c_str());
         }
     }
 
     int maxLayer = 0;
-    printf("\nLayer assignment process:\n");
+    LDBG("\nLayer assignment process:\n");
     while (!queue.empty()) {
         int currentId = queue.front();
         queue.pop();
@@ -420,7 +423,7 @@ LayoutEngine::LayoutResult LayoutEngine::LayoutNodesInternal(
             int proposedLayer = currentLayer + 1;
             if (nodeLayers.count(targetId) == 0 || nodeLayers[targetId] < proposedLayer) {
                 const GraphData::Node* targetNode = nodeById[targetId];
-                printf("  %s (layer %d) -> %s: assign layer %d\n",
+                LDBG("  %s (layer %d) -> %s: assign layer %d\n",
                        currentNode->name.c_str(), currentLayer,
                        targetNode->name.c_str(), proposedLayer);
                 nodeLayers[targetId] = proposedLayer;
@@ -435,18 +438,18 @@ LayoutEngine::LayoutResult LayoutEngine::LayoutNodesInternal(
     }
 
     // Handle cycles (nodes not yet assigned)
-    printf("\nChecking for cycles:\n");
+    LDBG("\nChecking for cycles:\n");
     for (const GraphData::Node* node : activeNodes) {
         if (nodeLayers.count(node->id) == 0) {
             nodeLayers[node->id] = maxLayer + 1;
-            printf("  Node %d (%s) has cycle, placing at layer %d\n",
+            LDBG("  Node %d (%s) has cycle, placing at layer %d\n",
                    node->id, node->name.c_str(), maxLayer + 1);
         }
     }
 
-    printf("\nFinal layer assignments:\n");
+    LDBG("\nFinal layer assignments:\n");
     for (const GraphData::Node* node : activeNodes) {
-        printf("  Layer %d: Node %d (%s, parent=%d)\n",
+        LDBG("  Layer %d: Node %d (%s, parent=%d)\n",
                nodeLayers[node->id], node->id, node->name.c_str(), node->parentId);
     }
 
@@ -463,7 +466,7 @@ LayoutEngine::LayoutResult LayoutEngine::LayoutNodesInternal(
     }
 
     // Phase 2: Organize nodes by layer
-    printf("\nPhase 2: Organizing nodes by layer\n");
+    LDBG("\nPhase 2: Organizing nodes by layer\n");
     std::vector<std::vector<int>> layers(maxLayer + 2);  // Extra layer for cycles
 
     // Add real nodes
@@ -480,23 +483,23 @@ LayoutEngine::LayoutResult LayoutEngine::LayoutNodesInternal(
     // Print layer organization
     for (size_t layerIdx = 0; layerIdx < layers.size(); layerIdx++) {
         if (layers[layerIdx].empty()) continue;
-        printf("  Layer %zu (%zu nodes, including dummies):\n", layerIdx, layers[layerIdx].size());
+        LDBG("  Layer %zu (%zu nodes, including dummies):\n", layerIdx, layers[layerIdx].size());
         for (int nodeId : layers[layerIdx]) {
             if (nodeId < 0) {
                 // Dummy node
                 const auto& dummy = dummyNodeById_[nodeId];
-                printf("    - Dummy %d: (edge %d->%d, layer=%d)\n",
+                LDBG("    - Dummy %d: (edge %d->%d, layer=%d)\n",
                        dummy.id, dummy.originalSrcId, dummy.originalDstId, dummy.rank);
             } else {
                 // Real node
                 const GraphData::Node* node = nodeById[nodeId];
-                printf("    - Node %d: %s (parent=%d)\n", nodeId, node->name.c_str(), node->parentId);
+                LDBG("    - Node %d: %s (parent=%d)\n", nodeId, node->name.c_str(), node->parentId);
             }
         }
     }
 
     // Phase 3: Multi-pass barycenter crossing reduction
-    printf("\nPhase 3: Multi-pass Barycenter Crossing Reduction\n");
+    LDBG("\nPhase 3: Multi-pass Barycenter Crossing Reduction\n");
 
     const int MAX_ITERATIONS = 24;  // Standard Sugiyama: 24 passes
     int bestCrossingCount = INT_MAX;
@@ -644,7 +647,7 @@ LayoutEngine::LayoutResult LayoutEngine::LayoutNodesInternal(
                 }
             }
 
-            printf("  Iteration %d: %d crossings\n", iteration + 1, crossingCount);
+            LDBG("  Iteration %d: %d crossings\n", iteration + 1, crossingCount);
 
             if (crossingCount < bestCrossingCount) {
                 bestCrossingCount = crossingCount;
@@ -653,7 +656,7 @@ LayoutEngine::LayoutResult LayoutEngine::LayoutNodesInternal(
 
             // Early exit if no crossings
             if (crossingCount == 0) {
-                printf("  No crossings found - stopping early\n");
+                LDBG("  No crossings found - stopping early\n");
                 break;
             }
         }
@@ -661,10 +664,10 @@ LayoutEngine::LayoutResult LayoutEngine::LayoutNodesInternal(
 
     // Use best result
     layers = bestLayers;
-    printf("Final crossing count: %d\n", bestCrossingCount);
+    LDBG("Final crossing count: %d\n", bestCrossingCount);
 
     // Print crossing details per layer pair
-    printf("\nCrossing breakdown by layer pair:\n");
+    LDBG("\nCrossing breakdown by layer pair:\n");
     for (int layerIdx = 0; layerIdx < maxLayer; layerIdx++) {
         int layerCrossings = 0;
         for (size_t i = 0; i < layers[layerIdx].size(); i++) {
@@ -694,12 +697,12 @@ LayoutEngine::LayoutResult LayoutEngine::LayoutNodesInternal(
             }
         }
         if (layerCrossings > 0) {
-            printf("  Layer %d->%d: %d crossings\n", layerIdx, layerIdx + 1, layerCrossings);
+            LDBG("  Layer %d->%d: %d crossings\n", layerIdx, layerIdx + 1, layerCrossings);
         }
     }
 
     // Phase 4: Coordinate Assignment (Left-to-Right flow with dynamic widths)
-    printf("\nPhase 4: Coordinate Assignment\n");
+    LDBG("\nPhase 4: Coordinate Assignment\n");
     float layoutPadding = 100.0f;
     float layerSpacing = horizontalSpacing_ * 2.0f;  // More horizontal space between layers
 
@@ -714,14 +717,14 @@ LayoutEngine::LayoutResult LayoutEngine::LayoutNodesInternal(
             if (nodeId < 0) {
                 // Dummy node - invisible, zero width
                 outSizes[nodeId] = ImVec2(dummyNodeWidth, dummyNodeHeight);
-                printf("  Dummy %d: width=%.1f (invisible)\n", nodeId, dummyNodeWidth);
+                LDBG("  Dummy %d: width=%.1f (invisible)\n", nodeId, dummyNodeWidth);
             } else {
                 // Real node
                 const GraphData::Node* node = nodeById[nodeId];
                 float nodeWidth = CalculateNodeWidth(*node);
                 outSizes[nodeId] = ImVec2(nodeWidth, nodeHeight_);
                 maxLayerWidths[layerIdx] = std::max(maxLayerWidths[layerIdx], nodeWidth);
-                printf("  Node %d (%s): width=%.1f\n", nodeId, node->name.c_str(), nodeWidth);
+                LDBG("  Node %d (%s): width=%.1f\n", nodeId, node->name.c_str(), nodeWidth);
             }
         }
     }
@@ -747,7 +750,7 @@ LayoutEngine::LayoutResult LayoutEngine::LayoutNodesInternal(
 
     // Phase 3a: Barycenter-based vertical positioning to minimize edge bending
     // Alternate forward/backward passes to position nodes at median Y of neighbors
-    printf("\nPhase 3a: Vertical Positioning (Barycenter)\n");
+    LDBG("\nPhase 3a: Vertical Positioning (Barycenter)\n");
     const int NUM_PASSES = 8;  // Number of smoothing iterations
     for (int pass = 0; pass < NUM_PASSES; pass++) {
         bool isForwardPass = (pass % 2 == 0);
@@ -903,11 +906,11 @@ void LayoutEngine::ToggleExpand(int nodeId) {
     if (expandedNodes_.count(nodeId)) {
         expandedNodes_.erase(nodeId);
         expandOrder_.erase(std::remove(expandOrder_.begin(), expandOrder_.end(), nodeId), expandOrder_.end());
-        printf("LayoutEngine: Node %d collapsed\n", nodeId);
+        LDBG("LayoutEngine: Node %d collapsed\n", nodeId);
     } else {
         expandedNodes_.insert(nodeId);
         expandOrder_.push_back(nodeId);  // most-recently-expanded -> back (topmost)
-        printf("LayoutEngine: Node %d expanded\n", nodeId);
+        LDBG("LayoutEngine: Node %d expanded\n", nodeId);
     }
 }
 
@@ -916,13 +919,13 @@ void LayoutEngine::ExpandNode(int nodeId) {
         expandedNodes_.insert(nodeId);
         expandOrder_.push_back(nodeId);  // most-recently-expanded -> back (topmost)
     }
-    printf("LayoutEngine: Node %d expanded\n", nodeId);
+    LDBG("LayoutEngine: Node %d expanded\n", nodeId);
 }
 
 void LayoutEngine::CollapseNode(int nodeId) {
     expandedNodes_.erase(nodeId);
     expandOrder_.erase(std::remove(expandOrder_.begin(), expandOrder_.end(), nodeId), expandOrder_.end());
-    printf("LayoutEngine: Node %d collapsed\n", nodeId);
+    LDBG("LayoutEngine: Node %d collapsed\n", nodeId);
 }
 
 int LayoutEngine::GetExpandOrder(int nodeId) const {
@@ -1024,7 +1027,7 @@ ImRect LayoutEngine::GetWorldBounds() const {
         max.y = std::max(max.y, pos.y + size.y);
     }
 
-    printf("LayoutEngine::GetWorldBounds: Before padding - min=(%.0f, %.0f), max=(%.0f, %.0f)\n",
+    LDBG("LayoutEngine::GetWorldBounds: Before padding - min=(%.0f, %.0f), max=(%.0f, %.0f)\n",
            min.x, min.y, max.x, max.y);
 
     // Add padding to the right and bottom edges
@@ -1032,7 +1035,7 @@ ImRect LayoutEngine::GetWorldBounds() const {
     max.x += layoutPadding;
     max.y += layoutPadding;
 
-    printf("LayoutEngine::GetWorldBounds: After padding - min=(%.0f, %.0f), max=(%.0f, %.0f)\n",
+    LDBG("LayoutEngine::GetWorldBounds: After padding - min=(%.0f, %.0f), max=(%.0f, %.0f)\n",
            min.x, min.y, max.x, max.y);
 
     min.x = 0.0f;
