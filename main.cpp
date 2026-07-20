@@ -430,9 +430,9 @@ int main(int, char**)
 
             // Step 1: Create data model (simulated backend)
             dataModel = new GraphData::DataModel();
-            dataModel->CreateNodesGrid(300000);  
+            //dataModel->CreateNodesGrid(300000);  
             //dataModel->CreateTestHierarchy();  // Simple test: 3 roots + 4 children
-            //dataModel->CreateLargeTestHierarchy();  // Larger test: 900 nodes, CNN+Transformer+FPN
+            dataModel->CreateLargeTestHierarchy();  // Larger test: 900 nodes, CNN+Transformer+FPN
             //dataModel->CreateLargeWideTestHierarchy();  // Wide test: ~1000 nodes, 10-15 per layer
             //dataModel->CreateLongEdgeTest();  // Minimal: 40-node chain + long skip edge (tests polyline subsampling)
 
@@ -447,9 +447,9 @@ int main(int, char**)
 
              
             // Choose layout algorithm:
-            layoutEngine->ComputeGridLayout(*dataModel);          // Grid layout (simple, fast)
+            //layoutEngine->ComputeGridLayout(*dataModel);          // Grid layout (simple, fast)
             layoutEngine->SetGridNodesPerRow(547);                    // Parameter for For Grid
-            //layoutEngine->ComputeLayoutLayered(*dataModel);  // Layered layout (hierarchical, reduces crossings)
+            layoutEngine->ComputeLayoutLayered(*dataModel);  // Layered layout (hierarchical, reduces crossings)
             layoutEngine->SetEdgeRenderMode(2);
 
             // Step 3: Set Architecture pointers
@@ -478,7 +478,9 @@ int main(int, char**)
             }
 
             // Step 3.6: Initialize + seed the physics layout simulation from the layout slots.
-            if (physicsSim.Initialize()) {
+            // Only when GPU rendering is active - the sim uses compute shaders and only its overlay
+            // draws it. In CPU mode expand/collapse relayout is immediate, so the sim isn't needed.
+            if (useGPURendering && physicsSim.Initialize()) {
                 physicsSim.SeedFromLayout(layoutEngine->nodePositions_, layoutEngine->nodeSizes_);
             }
 
@@ -836,7 +838,34 @@ int main(int, char**)
                     // nested case correct (a still-expanded outer subgraph's particles keep repelling).
                     int parentId = expandedSubgraphId;
                     const GraphData::Node* collapsedNode = dataModel->GetNode(parentId);
-                    if (collapsedNode) {
+                    if (collapsedNode && !useGPURendering) {
+                        // CPU rendering: no physics sim. Collapse and relayout immediately, then re-bake.
+                        std::map<int, ImVec2> oldPositions = layoutEngine->nodePositions_;
+                        layoutEngine->CollapseNode(parentId);
+                        layoutEngine->ComputeLayoutLayered(*dataModel);
+
+                        ImRect wb = layoutEngine->GetWorldBounds();
+                        width = (int)wb.GetWidth();
+                        height = (int)wb.GetHeight();
+                        RecalculateMinZoom(minZoom, cameraZoom, nodeEditorSize, width, height);
+
+                        std::vector<ImRect> changedRegions =
+                            layoutEngine->GetChangedRegions(oldPositions, dataModel->GetConnections());
+                        for (const ImRect& region : changedRegions) tileCache.MarkDirty(region);
+
+                        // Drop the removed children's cached views.
+                        for (int childId : collapsedNode->childNodeIds) {
+                            auto it = graphView.nodeViewCache_.find(childId);
+                            if (it != graphView.nodeViewCache_.end()) {
+                                delete it->second;
+                                graphView.nodeViewCache_.erase(it);
+                            }
+                        }
+                        graphView.connectionCacheValid_ = false;
+                        nodesDirty = true;
+                        needsRender = true;
+                    }
+                    else if (collapsedNode) {
                         // Snapshot current layout for the settle-time dirty-region pass.
                         physicsOldPositions = layoutEngine->nodePositions_;
 
@@ -916,7 +945,34 @@ int main(int, char**)
 
                     if (clickedNode) {
                         // Check if this is an expandable node and Shift is pressed
-                        if (clickedNode->isExpandable && ImGui::GetIO().KeyShift) {
+                        if (clickedNode->isExpandable && ImGui::GetIO().KeyShift && !useGPURendering) {
+                            // CPU rendering: no physics sim. Expand and relayout immediately, then re-bake.
+                            int parentId = clickedNode->nodeId;
+                            std::map<int, ImVec2> oldPositions = layoutEngine->nodePositions_;
+
+                            layoutEngine->ExpandNode(parentId);
+                            layoutEngine->ComputeLayoutLayered(*dataModel);
+
+                            ImRect wb = layoutEngine->GetWorldBounds();
+                            width = (int)wb.GetWidth();
+                            height = (int)wb.GetHeight();
+                            RecalculateMinZoom(minZoom, cameraZoom, nodeEditorSize, width, height);
+
+                            std::vector<ImRect> changedRegions =
+                                layoutEngine->GetChangedRegions(oldPositions, dataModel->GetConnections());
+                            for (const ImRect& region : changedRegions) tileCache.MarkDirty(region);
+
+                            // Drop the parent's cached view; it's replaced by its children.
+                            auto it = graphView.nodeViewCache_.find(parentId);
+                            if (it != graphView.nodeViewCache_.end()) {
+                                delete it->second;
+                                graphView.nodeViewCache_.erase(it);
+                            }
+                            graphView.connectionCacheValid_ = false;
+                            nodesDirty = true;
+                            needsRender = true;
+                        }
+                        else if (clickedNode->isExpandable && ImGui::GetIO().KeyShift) {
                             int parentId = clickedNode->nodeId;
 
                             // SPH-animated expand. The parent's fixed slot is the spawn point;
