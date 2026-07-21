@@ -182,6 +182,25 @@ float GetGPU_VRAM_GB() {
     return 4.0f;
 }
 
+// Pick a default grid node count that fits available memory. The tiled-FBO renderer overcommits GPU
+// tiles into a RAM-side backing store (the driver pages VRAM to RAM), so RAM - not VRAM - is the real
+// ceiling; VRAM is only reported for information. Sized off free RAM minus safetyMarginGB, calibrated
+// so ~14 GB usable RAM -> 300k nodes, scaling linearly. Clamped to a sane floor/ceiling.
+int AutoGridNodeCount(float safetyMarginGB) {
+    const float NODES_PER_USABLE_RAM_GB = 300000.0f / 14.0f;  // ~16 GB free (minus 2 GB margin) -> 300k
+
+    float usableRAM = (GetSystemRAM_GB() - GetUsedPhysicalRAM_GB()) - safetyMarginGB;
+    if (usableRAM < 0.0f) usableRAM = 0.0f;
+
+    int nodes = (int)(usableRAM * NODES_PER_USABLE_RAM_GB);
+
+    // Keep it in a reasonable range: enough to be interesting, not so many it's unusable.
+    const int kMinNodes = 10000, kMaxNodes = 2000000;
+    if (nodes < kMinNodes) nodes = kMinNodes;
+    if (nodes > kMaxNodes) nodes = kMaxNodes;
+    return nodes;
+}
+
 // Safety check: Warn if tile count will likely exceed available memory
 // Always returns success - actual enforcement happens at runtime in GetTile()
 int CheckTileSafety(int width, int height, const char* context = "layout", static const float SAFETY_MARGIN_GB = 2.0) {
@@ -261,6 +280,7 @@ struct AppConfig {
     enum class Dataset { TestHierarchy, LargeTestHierarchy, LargeWideTestHierarchy, LongEdgeTest, Grid };
     Dataset dataset = Dataset::LargeTestHierarchy;
     int  gridNodeCount = 300000;      // --nodes N (only used when --data grid)
+    bool gridNodeCountExplicit = false;  // true if --nodes was passed (auto-sizing is skipped then)
     bool debug = false;               // --debug: verbose prints, profiling, layout detail dumps
 };
 
@@ -268,8 +288,8 @@ static void PrintUsage(const char* exe) {
     printf("Usage: %s [options]\n", exe);
     printf("  --gpu on|off            GPU rendering (default on)\n");
     printf("  --curve 0..3            Edge curve type: 0=BezierDirect 1=Polyline 2=CatmullRom 3=BezierChain (default 2)\n");
-    printf("  --data <name>           Dataset: test | large | wide | longedge | grid (default large)\n");
-    printf("  --nodes N               Node count for --data grid (default 300000 - fine with usable memory of 10GB VRAM and 15GB RAM)\n");
+    printf("  --data <name>           Dataset: test | large | wide | longedge | grid (default: large) \n");
+    printf("  --nodes N               Node count for --data grid (default: generates as many nodes that reasonably render with available ram/vram)\n");
     printf("  --debug                 Enable verbose debug output + profiling (default off)\n");
     printf("  --help                  Show this help and exit\n");
 }
@@ -312,6 +332,7 @@ static bool ParseArgs(int argc, char** argv, AppConfig& cfg) {
             int n = atoi(v);
             if (n < 1) { printf("Error: --nodes expects a positive integer (got '%s')\n", v); return false; }
             cfg.gridNodeCount = n;
+            cfg.gridNodeCountExplicit = true;
         }
         else { printf("Error: unknown argument '%s'\n", a.c_str()); PrintUsage(argv[0]); return false; }
     }
@@ -510,6 +531,15 @@ int main(int argc, char** argv)
             // Step 1: Create data model (from --data, and --nodes for the grid).
             dataModel = new GraphData::DataModel();
             bool useGrid = (cfg.dataset == AppConfig::Dataset::Grid);
+
+            // For the grid with no explicit --nodes, auto-size it to fit available VRAM+RAM and report
+            // how many nodes will be rendered.
+            if (useGrid && !cfg.gridNodeCountExplicit) {
+                cfg.gridNodeCount = AutoGridNodeCount(SAFETY_MARGIN_GB);
+                printf("Default (auto-sized) node count: rendering %d nodes "
+                       "(VRAM %.1f GB, free RAM %.1f GB)\n",
+                       cfg.gridNodeCount, GetGPU_VRAM_GB(), GetSystemRAM_GB() - GetUsedPhysicalRAM_GB());
+            }
             switch (cfg.dataset) {
                 case AppConfig::Dataset::TestHierarchy:          dataModel->CreateTestHierarchy(); break;
                 case AppConfig::Dataset::LargeTestHierarchy:     dataModel->CreateLargeTestHierarchy(); break;
