@@ -97,6 +97,13 @@ public:
     void SetGridParameters(float nodeW, float nodeH, float hSpacing, float vSpacing);
     void SetGridNodesPerRow(int perRow) { nodesPerRow_ = perRow; }
 
+    // World size ComputeGridLayout() will produce for nodeCount grid nodes (no model/layout needed).
+    ImVec2 GridWorldSizeForNodeCount(int nodeCount) const;
+
+    // Largest grid node count whose laid-out world fits within maxTiles tiles of tileSize pixels.
+    // Inverts ComputeGridLayout()'s geometry against a known tile budget (see .cpp for the derivation).
+    int MaxGridNodesForTileBudget(int maxTiles, int tileSize) const;
+
     // A directed edge between two active node ids (after any substitution the caller did).
     struct LayoutEdge { int src; int dst; };
 

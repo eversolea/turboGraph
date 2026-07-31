@@ -140,10 +140,12 @@ void main() {
             float t = float(i) / float(SEGMENTS);
 
             if (edgeRenderMode == 0) {
-                // Mode 0: Classic Bezier with horizontal control points
-                // Control points offset horizontally for left-to-right flow
-                vec2 cp1 = p1 + vec2(-50.0, 0.0);  // Control point near source
-                vec2 cp2 = p2 + vec2(+50.0, 0.0);  // Control point near dest
+                // Mode 0: Classic Bezier with horizontal control points.
+                // p1 is the source OUTPUT (right side of its node), p2 is the dest INPUT (left side of
+                // its node). Push each handle OUTWARD from its node so the curve exits/enters the ports
+                // from outside: +x off the output, -x into the input.
+                vec2 cp1 = p1 + vec2(+50.0, 0.0);  // leave the source output rightward
+                vec2 cp2 = p2 + vec2(-50.0, 0.0);  // approach the dest input from the left
 
                 // Standard cubic Bezier
                 float u = 1.0 - t;

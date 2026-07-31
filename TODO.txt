@@ -1,6 +1,5 @@
 
 
-
 High priority:
 Improve curve rednering anti-aliasing (evaluate true math cruve per-pixel for edge in fragment shader)
 Add edge selection + shape text overlay
@@ -17,6 +16,7 @@ Do we want this to work on Linux? If pull out the memory safety code since Linux
 
 Known bugs:
 Known Bug: Node runaway when expanding multiple nearby subgraphs
+When expanding/collapsing a new subgraphs while sph sim is still running, undefined behavior may occur
 
   Symptom: When several subgraphs that are close together are expanded at the same time, a few nodes get flung far from the rest of
   the graph (typically in the −Y direction) and take a long time to settle, leaving them stranded well outside the layout. A hard

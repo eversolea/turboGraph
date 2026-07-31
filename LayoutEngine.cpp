@@ -66,6 +66,27 @@ static float CalculateNodeWidth(const GraphData::Node& node, float minWidth = 15
     return std::max(minWidth, calculatedWidth);
 }
 
+// World size ComputeGridLayout() produces for nodeCount nodes, without building or laying out a model.
+// Grid nodes are homogeneous (same 5 in / 5 out ports; ids differ only in digit count) so every column
+// is the same width and the geometry closes analytically. Mirrors ComputeGridLayout(): nodesPerRow =
+// (int)sqrt(N), columns advance by width + horizontalSpacing, rows by height + verticalSpacing, with
+// layoutPadding on all four sides (GetWorldBounds() adds the trailing half).
+ImVec2 LayoutEngine::GridWorldSizeForNodeCount(int nodeCount) const {
+    if (nodeCount <= 0) return ImVec2(0.0f, 0.0f);
+
+    GraphData::Node probe = GraphData::MakeGridNode(nodeCount - 1);  // largest id = widest name
+    const float w = CalculateNodeWidth(probe);
+
+    int perRow = (int)std::sqrt((double)nodeCount);
+    if (perRow < 1) perRow = 1;
+    long long rows = ((long long)nodeCount + perRow - 1) / perRow;
+
+    const float pad = 100.0f;
+    double maxX = pad + (perRow - 1) * ((double)w + horizontalSpacing_) + w + pad;
+    double maxY = pad + (rows - 1) * ((double)nodeHeight_ + verticalSpacing_) + nodeHeight_ + pad;
+    return ImVec2((float)maxX, (float)maxY);
+}
+
 void LayoutEngine::ComputeGridLayout(const GraphData::DataModel& model) {
     auto start = std::chrono::high_resolution_clock::now();
 

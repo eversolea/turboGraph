@@ -19,6 +19,7 @@
 #endif
 
 int TileCache::MAX_CACHED_TILES = 100;
+int TileCache::TILE_BUDGET_CEILING = 100;  // raised to the real budget at startup
 
 TileCache::TileCache()
     : safeTileLimit_(MAX_CACHED_TILES)  // Default to MAX_CACHED_TILES if not set
@@ -196,6 +197,11 @@ std::vector<Tile*> TileCache::GetVisibleTiles(ImVec2 cameraOffset, float cameraZ
 
             Tile* tile = &tiles_[key];
             tile->isVisible_ = true;  // Protect from eviction (if allocated)
+            // Stamp the access time here, not just in GetTile(): the render loop reaches tiles through
+            // this function and AllocateTile(), so GetTile() never runs and lastAccessTime stayed at its
+            // constructor 0.0 for every tile. EvictLRU() then compared equal timestamps and fell back to
+            // map order, evicting by tile coordinate instead of by age.
+            tile->lastAccessTime = ImGui::GetTime();
             visibleTiles.push_back(tile);
         }
     }
@@ -248,13 +254,11 @@ void TileCache::SetMemoryLimits(float maxOurProcessGB, float totalSystemRAM_GB) 
     maxOurProcessGB_ = maxOurProcessGB;
     totalSystemRAM_GB_ = totalSystemRAM_GB;
 
-    // Also set safeTileLimit as fallback (for non-Windows or if checks fail).
-    // Derive per-tile MB from the actual format (2 bytes/px for RGB565) rather than a magic number,
-    // so it tracks the tile format. Was hardcoded 268MB (RGBA8); RGB565 tiles are ~half that, so the
-    // old value under-counted and needlessly capped the tile limit at ~half what RAM could hold.
-    const float tileMB = (TILE_SIZE * (float)TILE_SIZE * 2.0f) / (1024.0f * 1024.0f);
-    safeTileLimit_ = (int)(maxOurProcessGB / (tileMB / 1024.0f));
+    // Fallback tile limit (non-Windows, or if the runtime RAM checks can't run). Derived from the
+    // actual tile format rather than a magic number so it tracks TILE_SIZE / bytes-per-pixel.
+    // Note: the authoritative limit is MAX_CACHED_TILES, set by the caller from free RAM.
+    safeTileLimit_ = (int)(maxOurProcessGB / TileSizeGB());
 
     printf("TileCache: Memory limits configured\n");
-    printf("  Estimated max tiles: ~%d tiles\n", safeTileLimit_);
+    printf("  Fallback tile limit: ~%d tiles (active limit: %d)\n", safeTileLimit_, MAX_CACHED_TILES);
 }

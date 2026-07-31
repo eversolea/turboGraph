@@ -3,27 +3,33 @@
 
 namespace GraphData {
 
+Node MakeGridNode(int id) {
+    Node node;
+    node.id = id;
+    node.name = "Node " + std::to_string(id);
+
+    // Ports (matching current setup: 5 inputs, 5 outputs)
+    node.inputs.push_back(Port("Float", PortType::FLOAT));
+    node.inputs.push_back(Port("Int", PortType::INT));
+    node.inputs.push_back(Port("Float", PortType::FLOAT));
+    node.inputs.push_back(Port("Float", PortType::FLOAT));
+    node.inputs.push_back(Port("Int", PortType::INT));
+
+    node.outputs.push_back(Port("Float", PortType::FLOAT));
+    node.outputs.push_back(Port("Int", PortType::INT));
+    node.outputs.push_back(Port("Float", PortType::FLOAT));
+    node.outputs.push_back(Port("Float", PortType::FLOAT));
+    node.outputs.push_back(Port("Int", PortType::INT));
+
+    return node;
+}
+
 void DataModel::CreateNodesGrid(int nodeCount) {
     Clear();
 
     // Generate nodes
     for (int i = 0; i < nodeCount; i++) {
-        Node node;
-        node.id = nextNodeId_++;
-        node.name = "Node " + std::to_string(node.id);
-
-        // Create ports (matching current setup: 5 inputs, 5 outputs)
-        node.inputs.push_back(Port("Float", PortType::FLOAT));
-        node.inputs.push_back(Port("Int", PortType::INT));
-        node.inputs.push_back(Port("Float", PortType::FLOAT));
-        node.inputs.push_back(Port("Float", PortType::FLOAT));
-        node.inputs.push_back(Port("Int", PortType::INT));
-
-        node.outputs.push_back(Port("Float", PortType::FLOAT));
-        node.outputs.push_back(Port("Int", PortType::INT));
-        node.outputs.push_back(Port("Float", PortType::FLOAT));
-        node.outputs.push_back(Port("Float", PortType::FLOAT));
-        node.outputs.push_back(Port("Int", PortType::INT));
+        Node node = MakeGridNode(nextNodeId_++);
 
         // Add to model
         size_t index = nodes_.size();

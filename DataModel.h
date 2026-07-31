@@ -70,6 +70,10 @@ struct Connection {
           targetNodeId(dstNode), targetPortIndex(dstPort) {}
 };
 
+// Build the node CreateNodesGrid() generates for the given id (name + 5 typed inputs/outputs).
+// Shared so the grid auto-sizer can measure a representative node's width without building a model.
+Node MakeGridNode(int id);
+
 // DataModel class - manages graph structure
 class DataModel {
 private:

@@ -597,6 +597,18 @@ namespace ImGui
 		// Flag to track if connection cache is valid (invalidate when DataModel connections change)
 		bool connectionCacheValid_ = false;
 
+		// nodeViewCache_/expandedParentIds_ are in sync with the DataModel + LayoutEngine. The sync walks
+		// every active node (GetActiveNodes + 3 map lookups each), which is tile-invariant, so it runs
+		// once per bake instead of once per tile - it was O(nodes x tiles) and dominated bake time at
+		// high node/tile counts. Cleared by InvalidateNodeViews() whenever positions or topology change.
+		bool nodeViewsSynced_ = false;
+		std::vector<int> expandedParentIds_;   // expanded parents found during the sync (boundary boxes)
+
+		// Force the next SyncNodeViews() to re-walk the graph. Call after anything that moves nodes or
+		// changes topology (layout, drag, expand/collapse, physics readback).
+		void InvalidateNodeViews() { nodeViewsSynced_ = false; }
+		void SyncNodeViews();   // populate nodeViewCache_ + expandedParentIds_ (idempotent, guarded)
+
 		// Separate validity flag for edgeRenderCache_ (the world-space edge GEOMETRY). This is finer-
 		// grained than connectionCacheValid_: a node DRAG doesn't change edge topology (the connection
 		// cache's cached NodeView pointers stay valid - connectors move with the node), but it DOES move
@@ -622,7 +634,55 @@ namespace ImGui
 		// Index: resolved node id -> indices into edgeRenderCache_ of every edge touching it. Lets a node
 		// drag re-resolve ONLY that node's handful of edges instead of rebuilding all ~1M (the drag hot path).
 		std::map<int, std::vector<int>> edgeIndexByNode_;
-		void BuildEdgeRenderCache();  // full rebuild: populates edgeRenderCache_ + edgeIndexByNode_ from the layout
+		// Per-tile upload staging buffers. Members (not locals) so their heap blocks are reused across
+		// tiles: each is cleared and refilled per tile, keeping capacity from the previous one.
+		// These used to be locals reserved at whole-graph size (nodeViewCache_.size() * 50 chars,
+		// edgeRenderCache_.size() edges) even though one tile holds only a small fraction of the graph -
+		// ~1.5 GB of malloc/memset/free per tile at 400k nodes, which dominated bake time once the tile
+		// count rose. Reserve is now driven by what a tile actually emitted, so it converges after the
+		// first few tiles and stops churning.
+		std::vector<GPUConnectionData> tileConnScratch_;
+		std::vector<GPUNodeData>       tileNodeScratch_;
+		std::vector<GPUCharData>       tileCharScratch_;
+		std::vector<GPUCircleData>     tileCircleScratch_;
+
+		// SPATIAL BUCKETS: world tile coord -> the nodes / edges that touch that tile.
+		//
+		// Without these, every tile's bake scanned the ENTIRE graph three times (nodeViewCache_ for
+		// rects, nodeViewCache_ again for text, edgeRenderCache_ for edges) and threw away ~99% of it
+		// on a cull test. That is O(nodes x tiles): at 600k nodes / 195 tiles the profile showed 20.1 s
+		// of RenderToTile against only 5.3 s of actual GL allocation. Bucketing once per bake makes it
+		// O(nodes + tiles) - each tile now iterates only its own contents.
+		//
+		// Keyed by (tileX, tileY) = floor(world / TILE_SIZE), matching TileCache::GetTile()'s grid, so a
+		// tile looks up its own bucket directly from its worldBounds. A node/edge spanning a seam is
+		// listed in EVERY tile it overlaps (duplicated, not split) - that's what keeps seam-straddling
+		// geometry drawn identically in both tiles. Values are indices/pointers into nodeViewCache_ and
+		// edgeRenderCache_, so these must be rebuilt whenever either is rebuilt.
+		std::map<std::pair<int,int>, std::vector<int>> nodeIdsByTile_;   // node ids (into nodeViewCache_)
+		std::map<std::pair<int,int>, std::vector<int>> edgeIdxByTile_;   // indices into edgeRenderCache_
+		bool spatialBucketsValid_ = false;
+		void BuildNodeBuckets();  // nodeIdsByTile_ from nodeViewCache_ (call after SyncNodeViews)
+		void BuildEdgeBuckets();  // edgeIdxByTile_ from edgeRenderCache_ (call after BuildEdgeRenderCache)
+
+		// BUCKET OVERRIDES: nodes/edges whose bucket membership is stale because a DRAG moved them
+		// without rebuilding the caches. A drag can't afford a full bucket rebuild per frame (that's the
+		// O(nodes + edges) cost the buckets exist to pay only once), and it can't be ignored either - a
+		// node dragged into a new tile isn't in that tile's bucket, so it would vanish from the bake.
+		// Instead every tile draws its bucket PLUS these, and skips them inside the bucket loop so
+		// nothing draws twice (node bodies are alpha 0.9, so a double-draw would visibly darken).
+		// Both lists are tiny (the selected nodes) and the exact culling_rect_ test still decides what
+		// actually lands, so no removal or dedup against the old tile is needed. Cleared on full rebuild.
+		std::set<int>    bucketOverrideNodeIds_;
+		std::vector<int> bucketOverrideEdgeIdxs_;
+		// Mark these nodes (and every edge touching them) as bucket overrides. Called by the drag paths.
+		void MarkBucketOverride(const std::vector<int>& movedNodeIds);
+		// Tile-coord range a world rect covers, clamped to >= 0 (world coords are non-negative).
+		static void TileRangeForRect(const ImVec2& mn, const ImVec2& mx,
+		                             int& x0, int& y0, int& x1, int& y1);
+
+		// Full rebuild: populates edgeRenderCache_ + edgeIndexByNode_ from the layout.
+		void BuildEdgeRenderCache();
 		void ResolveEdgeGeometry(CachedEdge& ce);  // recompute one edge's conn+bbox from CURRENT positions
 		// Incremental update: re-resolve just the edges touching the given (moved) nodes. Called on drag so
 		// edges follow without the full-graph rebuild that tanked drag FPS. No-op if the cache isn't built.

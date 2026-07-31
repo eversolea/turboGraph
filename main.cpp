@@ -40,8 +40,6 @@ bool gDebugEnabled = false;
 #pragma comment(lib, "psapi.lib")
 #endif
 
-
-
 // Calculate bounding box of all nodes
 ImVec2 CalculateNodesBounds(const ImGui::GraphView& graphView, ImVec2& outMin, ImVec2& outMax)
 {
@@ -112,36 +110,51 @@ bool EnforceMemoryLimits(TileCache& tileCache, float totalSystemRAM_GB, float sa
         ourProcessGB = pmc.WorkingSetSize / (1024.0f * 1024.0f * 1024.0f);
     }
 
-    // Two-phase memory pressure response:
-    // Phase 1: Cap allocation at current level (first warning)
-    // Phase 2: Gradual eviction if pressure continues (silent, 1 tile per check)
-    if (freeSystemRAM_GB < safetyMarginGB) { 
+    // Memory pressure response: STOP GROWING, don't shrink.
+    //
+    // Dipping below the margin means "allocate no more", not "give tiles back". Tiles already allocated
+    // cost nothing to keep and are the entire point of the cache, so evicting them to recover a fraction
+    // of a tile's worth of RAM is pure loss - it throws away work the user can see.
+    //
+    // This deliberately does NOT lower the cap by a tile on every call. Doing so over-evicted badly:
+    // freeing a texture doesn't return its RAM to the OS synchronously (the driver releases lazily), so
+    // the next check still read low, lowered the cap again, and kept going until the driver caught up -
+    // tens of tiles gone over a fraction-of-a-tile shortfall, and the cap never recovered afterward.
+    // Eviction is now driven only by EvictLRU() enforcing this cap, i.e. when tiles genuinely exceed it.
+    if (freeSystemRAM_GB < safetyMarginGB) {
         int currentAllocated = tileCache.GetAllocatedTileCount();
 
-        if (currentAllocated == TileCache::MAX_CACHED_TILES)
-        {
-            // Phase 2: Already capped, now gradually evict (happens after Phase 1)
-            // Decrement limit by 1 to trigger EvictLRU() to free 1 tile
-            // Silent to avoid log spam on sustained pressure
-            TileCache::MAX_CACHED_TILES -= 1;
-        }
-        else if (currentAllocated < TileCache::MAX_CACHED_TILES)
-        {
-            // Phase 1: First detection of memory pressure - freeze allocation at current level
-            printf("\n*** WARNING: Only %.1f GB free RAM (target: %.1f GB free) ***\n",
+        // Freeze allocation at the current level. Only ever lowers the cap to what is already allocated,
+        // so this cannot trigger an eviction by itself.
+        if (currentAllocated < TileCache::MAX_CACHED_TILES) {
+            printf("\n*** Low RAM: %.1f GB free (target: %.1f GB) - pausing tile allocation ***\n",
                 freeSystemRAM_GB, safetyMarginGB);
             printf("    System total: %.1f GB, Used: %.1f GB (our process: %.1f GB)\n",
                 totalSystemRAM_GB, usedSystemRAM_GB, ourProcessGB);
-            printf("    Capping MAX_CACHED_TILES at %d (was %d)\n",
-                currentAllocated, TileCache::MAX_CACHED_TILES);
+            printf("    Holding %d cached tiles; will resume if RAM frees up\n", currentAllocated);
             TileCache::MAX_CACHED_TILES = currentAllocated;
-            printf("    Further memory pressure will trigger gradual eviction\n");
         }
-        // Note: If currentAllocated > MAX_CACHED_TILES, we do nothing. 
-        //    EvictLRU should bring currentAllocated down to MAX_CACHED_TILES
 
+        return false;  // Memory pressure detected - callers must not allocate
+    }
 
-        return false;  // Memory pressure detected
+    // Recovery: RAM freed up, so let the cap climb back toward the startup budget. Without this, any
+    // brief dip (another process spiking, a driver paging burst) lowered the cap permanently and the
+    // tile count could only fall over the life of a session.
+    //
+    // Requires clearing the margin by a full tile plus a margin of its own, not just the margin itself:
+    // recovering the instant we cross back would re-allocate, dip below again and oscillate.
+    const float kRecoveryHysteresisGB = TileCache::TileSizeGB() * 2.0f;
+    if (TileCache::MAX_CACHED_TILES < TileCache::TILE_BUDGET_CEILING &&
+        freeSystemRAM_GB > safetyMarginGB + kRecoveryHysteresisGB) {
+        // Step up by the headroom actually available, so recovery tracks real RAM rather than a guess.
+        int affordable = (int)((freeSystemRAM_GB - safetyMarginGB - kRecoveryHysteresisGB)
+                               / TileCache::TileSizeGB());
+        if (affordable > 0) {
+            int raised = TileCache::MAX_CACHED_TILES + affordable;
+            TileCache::MAX_CACHED_TILES = raised > TileCache::TILE_BUDGET_CEILING
+                                        ? TileCache::TILE_BUDGET_CEILING : raised;
+        }
     }
 
     return true;  // Memory OK
@@ -182,28 +195,73 @@ float GetGPU_VRAM_GB() {
     return 4.0f;
 }
 
-// Pick a default grid node count that fits available memory. The tiled-FBO renderer overcommits GPU
-// tiles into a RAM-side backing store (the driver pages VRAM to RAM), so RAM - not VRAM - is the real
-// ceiling; VRAM is only reported for information. Sized off free RAM minus safetyMarginGB, calibrated
-// so ~14 GB usable RAM -> 300k nodes, scaling linearly. Clamped to a sane floor/ceiling.
-int AutoGridNodeCount(float safetyMarginGB) {
-    const float NODES_PER_USABLE_RAM_GB = 300000.0f / 14.0f;  // ~16 GB free (minus 2 GB margin) -> 300k
-
+// How many tiles fit in memory. Tile cost is content-independent (an RGB565 tile reserves
+// TILE_SIZE^2 * 2 bytes whether it holds nodes or not), so the per-tile figure is exact.
+//
+// Budgeted against free RAM ALONE: VRAM is neither added to it nor used as a cap. Two measurements from
+// a 10 GB card pin this down:
+//   - 207 allocated tiles (25.9 GB of tile bytes) coexisted on that card, so the driver pages tiles
+//     between VRAM and system memory. VRAM is virtualized and is NOT a hard ceiling on tile count.
+//   - The process held 21.7 GB of RAM at that point, i.e. nearly the full tile bytes. So a tile's real
+//     cost is its bytes in system RAM, whether or not it is currently resident in VRAM.
+// Together: RAM is the binding constraint. Adding VRAM to the budget over-commits (it authorizes tiles
+// that push RAM into the safety margin); capping by VRAM under-commits badly (it would have refused
+// tiles this card demonstrably ran).
+int TileBudgetForMemory(float safetyMarginGB) {
     float usableRAM = (GetSystemRAM_GB() - GetUsedPhysicalRAM_GB()) - safetyMarginGB;
     if (usableRAM < 0.0f) usableRAM = 0.0f;
-
-    int nodes = (int)(usableRAM * NODES_PER_USABLE_RAM_GB);
-
-    // Keep it in a reasonable range: enough to be interesting, not so many it's unusable.
-    const int kMinNodes = 10000, kMaxNodes = 2000000;
-    if (nodes < kMinNodes) nodes = kMinNodes;
-    if (nodes > kMaxNodes) nodes = kMaxNodes;
-    return nodes;
+    return (int)(usableRAM / TileCache::TileSizeGB());
 }
 
-// Safety check: Warn if tile count will likely exceed available memory
-// Always returns success - actual enforcement happens at runtime in GetTile()
-int CheckTileSafety(int width, int height, const char* context = "layout", static const float SAFETY_MARGIN_GB = 2.0) {
+// Tiles the layout for `nodes` grid nodes will actually need. Rounds up per axis: partial tiles on the
+// right/bottom edges each cost a full allocation.
+int GridTileCount(const LayoutEngine& layout, int nodes) {
+    ImVec2 s = layout.GridWorldSizeForNodeCount(nodes);
+    return TileCache::TilesToCover((int)s.x) * TileCache::TilesToCover((int)s.y);
+}
+
+// Pick a default grid node count sized to the tile budget.
+//
+// Compares TILE COUNTS, not areas. The grid is square in node count (nodesPerRow = sqrt(N)) but cells
+// are ~2.5:1, so the world lands ~2:1 and quantizes on both axes - e.g. 16.7 x 8.4 tiles of area
+// becomes 17 x 9 = 153 tiles, ~10% over what an area-only budget allows. Start from the area estimate
+// (always an over-estimate) and shrink until the real tile grid fits; world size is monotonic in N.
+//
+// Targets slightly under the budget: the budget is measured BEFORE the data model, layout maps and node
+// view cache exist, and those allocate ~0.5 GB (about 4 tiles) at 400k nodes - enough to push a layout
+// sized to the full budget just over it and into the overflow warning. The headroom is a fraction rather
+// than a fixed tile count because that graph-data cost scales with node count.
+int AutoGridNodeCount(const LayoutEngine& layout, int tileBudget) {
+    const long long kMinNodes = 10000, kMaxNodes = 2000000;
+    if (tileBudget <= 0) return (int)kMinNodes;
+
+    const float kGraphDataHeadroom = 0.95f;   // leave 5% of the pool for the graph's own allocations
+    tileBudget = (int)(tileBudget * kGraphDataHeadroom);
+    if (tileBudget <= 0) return (int)kMinNodes;
+
+    // Area-based starting point: nodes = tiles * (tileArea / cellArea). Cell pitch is the growth from a
+    // 1x1 grid to a 2x2 one, which cancels the fixed padding on both axes.
+    ImVec2 one = layout.GridWorldSizeForNodeCount(1);
+    ImVec2 four = layout.GridWorldSizeForNodeCount(4);
+    double cellArea = (double)(four.x - one.x) * (double)(four.y - one.y);
+    if (cellArea <= 0.0) return (int)kMinNodes;
+
+    double tileArea = (double)TileCache::TILE_SIZE * (double)TileCache::TILE_SIZE;
+    long long nodes = (long long)(tileBudget * (tileArea / cellArea));
+    if (nodes > kMaxNodes) nodes = kMaxNodes;
+
+    // Shrink until the integral tile grid fits (typically 1-2 passes; step scales with N).
+    while (nodes > kMinNodes && GridTileCount(layout, (int)nodes) > tileBudget)
+        nodes -= (nodes / 32 > 0 ? nodes / 32 : 1);
+
+    return (int)(nodes < kMinNodes ? kMinNodes : nodes);
+}
+
+// Safety check: compute the tile budget for this layout and warn if it won't fit.
+// Returns the max tiles that fit in RAM; the caller applies it to TileCache::MAX_CACHED_TILES.
+// Default margin here is only a fallback - both call sites pass the main loop's SAFETY_MARGIN_GB.
+// Keep the two in step so the startup prediction can't disagree with the runtime enforcement.
+int CheckTileSafety(int width, int height, const char* context = "layout", const float SAFETY_MARGIN_GB = 3.0f) {
     static float systemRAM_GB = GetSystemRAM_GB();
     static float gpuVRAM_GB = GetGPU_VRAM_GB();
     static bool firstRun = true;
@@ -219,11 +277,12 @@ int CheckTileSafety(int width, int height, const char* context = "layout", stati
         printf("=============================\n\n");
     }
 
-    // Calculate tile memory: TILE_SIZE^2 pixels × 4 bytes (RGBA)
-    const float TILE_SIZE_GB = (TileCache::TILE_SIZE * TileCache::TILE_SIZE * 2.0f) / (1024.0f * 1024.0f * 1024.0f);  // 2 bytes/px (RGB565)
+    const float TILE_SIZE_GB = TileCache::TileSizeGB();
 
-    int tilesX = width / TileCache::TILE_SIZE;
-    int tilesY = height / TileCache::TILE_SIZE;
+    // Round UP on both axes: a partially covered tile still costs a full allocation. Truncating here
+    // used to under-report the grid (e.g. 15x8=120 tiles reported as 15x7=105) and hid the overflow.
+    int tilesX = TileCache::TilesToCover(width);
+    int tilesY = TileCache::TilesToCover(height);
     int totalTiles = tilesX * tilesY;
     float estimatedMem_GB = totalTiles * TILE_SIZE_GB;
 
@@ -233,11 +292,11 @@ int CheckTileSafety(int width, int height, const char* context = "layout", stati
     float freeSystemRAM_GB = totalSystemRAM_GB - usedSystemRAM_GB;
     float usableRAM_GB = freeSystemRAM_GB - SAFETY_MARGIN_GB;
 
-    // Calculate approximate max tiles (VRAM fills first, then RAM)
-    int maxVRAMTiles = (int)(gpuVRAM_GB / TILE_SIZE_GB);
-    int maxRAMTiles = usableRAM_GB > 0 ? (int)(usableRAM_GB / TILE_SIZE_GB) : 0;
-    int estimatedMaxTiles = maxVRAMTiles + maxRAMTiles;
-     
+    // Capacity is free RAM alone - VRAM is neither added nor a cap. See TileBudgetForMemory() for the
+    // measurements: the driver pages tiles between VRAM and system memory, so VRAM doesn't limit the
+    // count, but each tile still costs its bytes in RAM whether resident on the GPU or not.
+    int estimatedMaxTiles = (int)(ImMax(usableRAM_GB, 0.0f) / TILE_SIZE_GB);
+
     printf("\n=== TILE SAFETY CHECK (%s) ===\n", context);
     printf("World size: %i × %i pixels\n", width, height);
     printf("Tile grid: %i × %i = %d tiles (%.1f GB)\n", tilesX, tilesY, totalTiles, estimatedMem_GB);
@@ -245,8 +304,8 @@ int CheckTileSafety(int width, int height, const char* context = "layout", stati
            totalSystemRAM_GB, usedSystemRAM_GB, freeSystemRAM_GB);
     printf("Usable for tiles: %.1f GB (free - %.1f GB safety margin)\n",
            usableRAM_GB, SAFETY_MARGIN_GB);
-    printf("Estimated max tiles: ~%d tiles (%d VRAM + %d RAM)\n",
-           estimatedMaxTiles, maxVRAMTiles, maxRAMTiles);
+    printf("Estimated max tiles: ~%d tiles at %.2f GB/tile (from %.1f GB usable RAM; %.1f GB VRAM pages)\n",
+           estimatedMaxTiles, TILE_SIZE_GB, ImMax(usableRAM_GB, 0.0f), gpuVRAM_GB);
 
     if (totalTiles > estimatedMaxTiles) {
         printf("\n*** WARNING: Tile rendering will not complete - will run out of memory ***\n");
@@ -460,6 +519,18 @@ int main(int argc, char** argv)
     // Subgraph drag: when a left-drag starts on a subgraph boundary's empty area (not on a node),
     // the whole subgraph moves as a unit. Holds the parent id being dragged (-1 = none).
     int draggedSubgraphId = -1;
+    // Cursor world position at the previous drag frame, and whether it's valid yet.
+    //
+    // Drags derive their delta from consecutive io.MousePos samples rather than io.MouseDelta, so that
+    // motion is never lost to a frame that doesn't reach the drag branch. MouseDelta is per-frame and
+    // resets each NewFrame(), so any frame that skips the drag block silently discards that frame's
+    // travel; differencing world positions instead accumulates across the gap and stays exact.
+    //
+    // The frame-skipping itself is fixed in the bake loop (see the window-revive comment there). This is
+    // belt-and-braces on top of it: it keeps the drag exact even if some future path - a slow bake, a
+    // popup grabbing hover, an early-out - costs the drag a frame again.
+    ImVec2 dragPrevMouseWorld = ImVec2(0.0f, 0.0f);
+    bool dragPrevMouseWorldValid = false;
     // State captured when an expand/collapse animation begins, consumed once on settle to commit
     // the animated positions into the layout (tiles + hit-test).
     bool physicsCommitPending = false;
@@ -480,7 +551,23 @@ int main(int argc, char** argv)
     bool needsRender = true;  // Force initial render
     bool isInteracting = false;  // Track if user is actively interacting
     std::vector<float> extent;
-    static const float SAFETY_MARGIN_GB = 2.0f;
+    // Free RAM to keep in reserve, i.e. the ceiling on tile allocation. Windows kills the process
+    // outright rather than failing an allocation when it runs dry, so the reactive eviction below never
+    // gets a chance to give anything back - this margin is what prevents reaching that point at all.
+    //
+    // Two components, which is why it's a max() and not a single number:
+    //   kMinMarginGB   - working room for the OS, the GPU driver and other processes. Absolute: a small
+    //                    machine needs just as much of it, so this must never scale down.
+    //   fraction       - the driver's system-memory paging copies of the resident tile set, which keep
+    //                    growing for a moment after we stop allocating. That lag is proportional to how
+    //                    much tile memory is in flight, and the tile budget is itself sized from RAM, so
+    //                    on a big machine the overshoot is bigger and needs more headroom. A fixed 2.0 GB
+    //                    was enough until the tile budget grew large enough to overshoot it: allocation
+    //                    ran free RAM down to 1.9 GB and the process died there.
+    // On a small machine the floor wins and this is just the old 2.0 GB behaviour, which is correct -
+    // such a machine can't hold a graph big enough to produce the overshoot in the first place.
+    const float kMinMarginGB = 2.0f;
+    static const float SAFETY_MARGIN_GB = ImMax(kMinMarginGB, GetSystemRAM_GB() * 0.10f);
 
     while (!done)
     {
@@ -528,17 +615,29 @@ int main(int argc, char** argv)
             ImGui_ImplSDL2_NewFrame();
             ImGui::NewFrame();
 
-            // Step 1: Create data model (from --data, and --nodes for the grid).
-            dataModel = new GraphData::DataModel();
             bool useGrid = (cfg.dataset == AppConfig::Dataset::Grid);
 
-            // For the grid with no explicit --nodes, auto-size it to fit available VRAM+RAM and report
-            // how many nodes will be rendered.
+            // Step 1: Create the layout engine first - auto-sizing the grid needs its cell pitch to
+            // convert a tile budget into a node count.
+            layoutEngine = new LayoutEngine();
+            layoutEngine->SetGridParameters(
+                150.0f,  // nodeWidth (base width before dynamic calculation)
+                50.0f,   // nodeHeight
+                50.0f,   // horizontalSpacing (used for layerSpacing = 2x)
+                50.0f    // verticalSpacing (gap between nodes in same layer)
+            );
+
+            // Step 2: Create data model (from --data, and --nodes for the grid).
+            dataModel = new GraphData::DataModel();
+
+            // For the grid with no explicit --nodes, size it to the tiles that fit VRAM + free RAM.
             if (useGrid && !cfg.gridNodeCountExplicit) {
-                cfg.gridNodeCount = AutoGridNodeCount(SAFETY_MARGIN_GB);
+                int tileBudget = TileBudgetForMemory(SAFETY_MARGIN_GB);
+                cfg.gridNodeCount = AutoGridNodeCount(*layoutEngine, tileBudget);
                 printf("Default (auto-sized) node count: rendering %d nodes "
-                       "(VRAM %.1f GB, free RAM %.1f GB)\n",
-                       cfg.gridNodeCount, GetGPU_VRAM_GB(), GetSystemRAM_GB() - GetUsedPhysicalRAM_GB());
+                       "(%d tiles; limited by %.1f GB VRAM / %.1f GB free RAM)\n",
+                       cfg.gridNodeCount, tileBudget, GetGPU_VRAM_GB(),
+                       GetSystemRAM_GB() - GetUsedPhysicalRAM_GB());
             }
             switch (cfg.dataset) {
                 case AppConfig::Dataset::TestHierarchy:          dataModel->CreateTestHierarchy(); break;
@@ -547,15 +646,6 @@ int main(int argc, char** argv)
                 case AppConfig::Dataset::LongEdgeTest:           dataModel->CreateLongEdgeTest(); break;
                 case AppConfig::Dataset::Grid:                   dataModel->CreateNodesGrid(cfg.gridNodeCount); break;
             }
-
-            // Step 2: Create layout engine and compute positions
-            layoutEngine = new LayoutEngine();
-            layoutEngine->SetGridParameters(
-                150.0f,  // nodeWidth (base width before dynamic calculation)
-                50.0f,   // nodeHeight
-                50.0f,   // horizontalSpacing (used for layerSpacing = 2x)
-                50.0f    // verticalSpacing (gap between nodes in same layer)
-            );
 
             // Choose layout algorithm: grid dataset uses the fast grid layout; everything else is layered.
             if (useGrid) {
@@ -605,6 +695,19 @@ int main(int argc, char** argv)
 
             // Saftey check: Warn if layout will exceed memory (non-blocking) - Actual enforcement happens at runtime in GetTile()
             int estimatedMaxTiles = CheckTileSafety(width, height, "initial setup", SAFETY_MARGIN_GB);
+
+            // Apply the computed budget. This used to be dropped on the floor, leaving MAX_CACHED_TILES
+            // at its hardcoded default of 100 tiles (~12.8 GB) regardless of how much RAM was free - so
+            // layouts needing more than 100 tiles silently stopped rendering even with RAM to spare.
+            // EnforceMemoryLimits() can still lower this at runtime under real memory pressure.
+            if (estimatedMaxTiles > 0) {
+                TileCache::MAX_CACHED_TILES = estimatedMaxTiles;
+                // Ceiling for the recovery path in EnforceMemoryLimits(): a cap lowered under pressure may
+                // rise back toward this, but never past the budget RAM actually justified.
+                TileCache::TILE_BUDGET_CEILING = estimatedMaxTiles;
+                printf("Tile cache limit: %d tiles (%.1f GB max)\n",
+                       TileCache::MAX_CACHED_TILES, TileCache::MAX_CACHED_TILES * TileCache::TileSizeGB());
+            }
 
             // Calculate memory budget for our process
             float totalSystemRAM_GB = GetSystemRAM_GB();
@@ -699,30 +802,48 @@ int main(int argc, char** argv)
             int profTilesRendered = 0;
             long long profRenderToTileUs = 0;  // accumulated RenderToTile() time only
 
+            // Remember which windows the last real UI frame submitted, so we can revive them after the
+            // bake loop. See the restore below for why this is REQUIRED for input to work at all.
+            ImGuiContext& bakeCtx = *ImGui::GetCurrentContext();
+            std::vector<ImGuiWindow*> uiWindowsToRevive;
+            for (ImGuiWindow* w : bakeCtx.Windows)
+                if (w->Active)
+                    uiWindowsToRevive.push_back(w);
+
             for (Tile* tile : visibleTiles) {
                 if (!tile->isDirty) continue;
 
-                // Hard limit: Stop allocation if at tile cache limit
-                int currentAllocated = tileCache.GetAllocatedTileCount();
-                if (currentAllocated >= TileCache::MAX_CACHED_TILES) {
-                    //TODO Austin: Make this warning only display once. Eventually display warning in GUI
-                    //printf("INFO: Reached MAX_CACHED_TILES (%d), stopping tile allocation\n", TileCache::MAX_CACHED_TILES);
-                    break;
-                }
-
-                // Check memory BEFORE each allocation (force check, bypass 0.5s throttle)
-                if (!EnforceMemoryLimits(tileCache, totalSystemRAM_GB_cached, SAFETY_MARGIN_GB, true)) {
-                    //TODO Austin: Make this warning only display once. Eventually display warning in GUI
-                    //printf("CRITICAL: Low RAM detected, stopping tile allocation\n");
-                    break;
-                }
-
-                // Allocate GL resources if not already allocated (GetVisibleTiles only creates metadata, doesn't allocate)
+                // Both limits below govern ALLOCATION only, so they must not gate a tile that is already
+                // allocated: re-baking one costs no new memory, it reuses the FBO it already owns.
+                // Skipping those was why edits (e.g. dragging a node) appeared to do nothing once the
+                // cache filled up - at the cap the very first dirty tile hit `break` and no tile in the
+                // list was ever re-rendered, so the change never became visible.
                 if (!tile->isAllocated) {
-                    tileCache.AllocateTile(tile);
-                    if (!tile->isAllocated) {
-                        continue;  // Allocation failed (GPU error already printed), skip this tile
+                    // Hard limit: stop ALLOCATING new tiles at the cache limit. `continue`, not `break`:
+                    // a later tile in this list may already be allocated and still needs its re-bake.
+                    if (tileCache.GetAllocatedTileCount() >= TileCache::MAX_CACHED_TILES) {
+                        //TODO Austin: Make this warning only display once. Eventually display warning in GUI
+                        //printf("INFO: Reached MAX_CACHED_TILES (%d), stopping tile allocation\n", TileCache::MAX_CACHED_TILES);
+                        continue;
                     }
+
+                    // Check memory BEFORE each allocation (force check, bypass 0.5s throttle)
+                    if (!EnforceMemoryLimits(tileCache, totalSystemRAM_GB_cached, SAFETY_MARGIN_GB, true)) {
+                        //TODO Austin: Make this warning only display once. Eventually display warning in GUI
+                        //printf("CRITICAL: Low RAM detected, stopping tile allocation\n");
+                        continue;
+                    }
+
+                    // Allocate GL resources (GetVisibleTiles only creates metadata, doesn't allocate)
+                    tileCache.AllocateTile(tile);
+                }
+
+                // Nothing to render into. Must be checked for EVERY tile, not just ones we tried to
+                // allocate above: the `continue`s in that block skip allocation but would otherwise fall
+                // through to the bake below, which would render into whatever FBO is currently bound and
+                // burn a full ImGui frame per tile. That is what made the zoomed-out bake balloon.
+                if (!tile->isAllocated) {
+                    continue;
                 }
 
                 // Start ImGui frame for this tile
@@ -749,10 +870,18 @@ int main(int argc, char** argv)
 
                 ImGui::SetNextWindowPos(ImVec2(0, 0));
                 ImGui::SetNextWindowSize(ImVec2((float)TileCache::TILE_SIZE, (float)TileCache::TILE_SIZE));
+                // NoMouseInputs et al: this window is TILE_SIZE^2 at (0,0), so it contains every possible
+                // cursor position, and it would otherwise be a hover candidate on the next real UI frame
+                // (FindHoveredWindowEx walks g.Windows back-to-front and skips only NoMouseInputs windows
+                // - imgui.cpp:6149). These are offscreen bake targets and must never take input or focus.
+                // NOTE: this is hygiene, not the drag fix - the actual input loss was the Node Editor
+                // being left inactive by these frames; see the window-revive block after the loop.
                 ImGui::Begin(windowName, nullptr,
                     ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
                     ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
-                    ImGuiWindowFlags_NoBackground);
+                    ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoMouseInputs |
+                    ImGuiWindowFlags_NoNavInputs | ImGuiWindowFlags_NoFocusOnAppearing |
+                    ImGuiWindowFlags_NoBringToFrontOnFocus);
 
                 // Render nodes to this tile (timed in isolation)
                 auto profRTTStart = std::chrono::high_resolution_clock::now();
@@ -775,6 +904,25 @@ int main(int argc, char** argv)
                 tile->isDirty = false;
             }
 
+            // REVIVE THE UI WINDOWS. This is required for canvas input to work at all, and is the real
+            // reason dragging appeared broken on the GPU path.
+            //
+            // NewFrame() does `WasActive = Active; Active = false;` for every window and THEN resolves
+            // hover, and FindHoveredWindowEx() skips any window with !WasActive (imgui.cpp:5629 and
+            // :6147). The bake frames above submit ONLY their tile window, so they leave "Node Editor"
+            // with Active == false. The next real UI frame therefore copies that into WasActive and drops
+            // the Node Editor from hover resolution entirely - IsItemHovered() on the canvas
+            // InvisibleButton is false, and the whole pan/zoom/drag block is skipped.
+            //
+            // Because a bake only runs when something is dirty, and dragging dirties tiles, this
+            // alternated: drag frame -> bake -> dead frame -> drag frame. The drag applied motion on only
+            // every OTHER frame, which is exactly the "moves at a percentage of the distance" symptom.
+            // Re-asserting Active here (before the UI frame's NewFrame) makes WasActive true again, so the
+            // canvas is hover-eligible on every frame. Begin() re-asserts Active for real moments later;
+            // this only bridges the flag across the bake frames' lifecycle.
+            for (ImGuiWindow* w : uiWindowsToRevive)
+                w->Active = true;
+
             auto profLoopEnd = std::chrono::high_resolution_clock::now();
             long long profLoopMs = std::chrono::duration_cast<std::chrono::milliseconds>(profLoopEnd - profLoopStart).count();
             if (gDebugEnabled) {
@@ -782,8 +930,10 @@ int main(int argc, char** argv)
                        profLoopMs, profTilesRendered, profRenderToTileUs / 1000,
                        profLoopMs - (profRenderToTileUs / 1000));
 
-                printf("Rendered %d dirty tiles (%d total allocated)\n",
-                       (int)visibleTiles.size(), tileCache.GetAllocatedTileCount());
+                // Report tiles actually baked, not visibleTiles.size(): those differ whenever the cap or
+                // low RAM skips some, and reporting the visible count hid exactly that case.
+                printf("Rendered %d dirty tiles of %d visible (%d total allocated)\n",
+                       profTilesRendered, (int)visibleTiles.size(), tileCache.GetAllocatedTileCount());
             }
 
             // Post-render memory check: RAM can spike after batch allocation
@@ -864,7 +1014,11 @@ int main(int argc, char** argv)
 
         // Handle pan (Right mouse drag)
         if (ImGui::IsItemHovered() && ImGui::IsMouseDragging(ImGuiMouseButton_Right)) {
-            ImVec2 mouseDelta = ImGui::GetIO().MouseDelta * 2;
+            // No `* 2` fudge here: that compensated for the bake frames deactivating the Node Editor
+            // window, which made every other frame non-hovered and halved the effective pan rate (see
+            // the window-revive comment in the bake loop). With input arriving on every frame again,
+            // doubling would overshoot by 2x.
+            ImVec2 mouseDelta = ImGui::GetIO().MouseDelta;
             // Scale mouse delta by zoom (more zoomed = faster pan in texture space)
             cameraOffset.x -= mouseDelta.x / cameraZoom;
             cameraOffset.y -= mouseDelta.y / cameraZoom;
@@ -934,6 +1088,14 @@ int main(int argc, char** argv)
             ImVec2 mouseScreen = ImGui::GetIO().MousePos - windowPos;
             ImVec2 mouseWorld = cameraOffset + (mouseScreen / cameraZoom);
 
+            // World-space cursor motion since the last drag frame - the drag delta (see
+            // dragPrevMouseWorld: io.MouseDelta is lossy across tile bakes, io.MousePos is not).
+            // Note this is already in world units, so it must NOT be divided by cameraZoom again.
+            // Zero on the first drag frame so the node doesn't jump from a stale reference point.
+            ImVec2 dragWorldDelta = dragPrevMouseWorldValid
+                                  ? (mouseWorld - dragPrevMouseWorld)
+                                  : ImVec2(0.0f, 0.0f);
+
             // Select node (Left mouse click)
             if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
                 // A shift-click on a collapsed EXPANDABLE node must ALWAYS expand it, even if that
@@ -978,6 +1140,7 @@ int main(int argc, char** argv)
                             }
                         }
                         graphView.connectionCacheValid_ = false;
+                        graphView.InvalidateNodeViews();  // positions/topology changed -> re-sync node views
                         nodesDirty = true;
                         needsRender = true;
                     }
@@ -1051,6 +1214,7 @@ int main(int argc, char** argv)
                                 tileCache.MarkDirty(layoutEngine->GetNodeBounds(id));
                         }
                         graphView.connectionCacheValid_ = false;
+                        graphView.InvalidateNodeViews();  // positions/topology changed -> re-sync node views
                         nodesDirty = true;   // force the one-time re-bake that applies the hole-punch
                         needsRender = true;
                     }
@@ -1085,6 +1249,7 @@ int main(int argc, char** argv)
                                 graphView.nodeViewCache_.erase(it);
                             }
                             graphView.connectionCacheValid_ = false;
+                            graphView.InvalidateNodeViews();  // positions/topology changed -> re-sync node views
                             nodesDirty = true;
                             needsRender = true;
                         }
@@ -1195,6 +1360,7 @@ int main(int argc, char** argv)
                                 graphView.nodeViewCache_.erase(it);
                             }
                             graphView.connectionCacheValid_ = false;
+                            graphView.InvalidateNodeViews();  // positions/topology changed -> re-sync node views
                             nodesDirty = true;   // force the one-time re-bake that applies the hole-punch
                             needsRender = true;
                         } else {
@@ -1228,7 +1394,8 @@ int main(int argc, char** argv)
 
             // Drag the whole subgraph (left-drag started on its boundary's empty area).
             if (draggedSubgraphId != -1 && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
-                ImVec2 mouseDelta = ImGui::GetIO().MouseDelta / cameraZoom;
+                // World-space cursor motion (see dragPrevMouseWorld), not per-frame io.MouseDelta.
+                ImVec2 mouseDelta = dragWorldDelta;
 
                 // Snapshot the subgraph's children old positions for dirty-region tracking.
                 std::map<int, ImVec2> oldPositions;
@@ -1258,14 +1425,22 @@ int main(int argc, char** argv)
                 // Incrementally re-resolve ONLY the dragged subgraph's edges (endpoints/routes moved).
                 // A full edge-cache rebuild here re-resolved all ~1M edges every frame (~540ms -> 1.6fps);
                 // this touches just the moved nodes' handful of edges instead.
-                if (sg) graphView.RefreshEdgeGeometryForNodes(sg->childNodeIds);
+                if (sg) {
+                    graphView.RefreshEdgeGeometryForNodes(sg->childNodeIds);
+                    // The drag moved these without rebuilding the spatial buckets, so their bucket
+                    // entries point at the OLD tiles. Flag them as overrides so every tile draws them
+                    // (exact cull still decides where they land) instead of losing them at a seam.
+                    graphView.MarkBucketOverride(sg->childNodeIds);
+                }
                 nodesDirty = true;
                 isInteracting = true;
                 needsRender = true;
             }
             // Drag selected nodes (Left mouse drag) - only when not dragging a whole subgraph.
             else if (ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
-                ImVec2 mouseDelta = ImGui::GetIO().MouseDelta / cameraZoom;
+                // World-space cursor motion (already divided by zoom at the source). NOT MouseDelta -
+                // see dragPrevMouseWorld for why that can lose motion across skipped frames.
+                ImVec2 mouseDelta = dragWorldDelta;
 
                 // Track old positions of selected nodes before dragging
                 std::map<int, ImVec2> oldPositions;
@@ -1297,11 +1472,23 @@ int main(int argc, char** argv)
                     movedIds.reserve(oldPositions.size());
                     for (const auto& [id, oldPos] : oldPositions) movedIds.push_back(id);
                     graphView.RefreshEdgeGeometryForNodes(movedIds);
+                    graphView.MarkBucketOverride(movedIds);  // buckets still hold their pre-drag tiles
                 }
                 nodesDirty = true;
                 isInteracting = true;  // Dragging nodes
                 needsRender = true;
             }
+
+            // Advance the drag reference point for next frame. Only valid while the left button is
+            // held: with the button up the next frame's delta is forced to zero, so a drag can never
+            // begin by teleporting the node across the motion that happened before the grab.
+            dragPrevMouseWorld = mouseWorld;
+            dragPrevMouseWorldValid = ImGui::IsMouseDown(ImGuiMouseButton_Left);
+        }
+        else {
+            // Cursor left the canvas - drop the reference so re-entering doesn't apply the offscreen
+            // travel as one jump.
+            dragPrevMouseWorldValid = false;
         }
 
         // Reset needsRender flag after this frame (unless still interacting)
@@ -1405,6 +1592,7 @@ int main(int argc, char** argv)
                     }
 
                     graphView.connectionCacheValid_ = false;
+                    graphView.InvalidateNodeViews();  // positions/topology changed -> re-sync node views
                     // Keep hole-punch + overlay for ONE more frame (linger) so the overlay covers the
                     // parent/edges until this re-bake actually lands next frame. Cleared in the
                     // linger-finalize step above.
@@ -1446,6 +1634,7 @@ int main(int argc, char** argv)
                     // punched, so they bake at their old positions -> the one-frame flash of stale child
                     // edges at collapse settle. Rebuilt lazily on the next bake with parent-routed edges.
                     graphView.connectionCacheValid_ = false;
+                    graphView.InvalidateNodeViews();  // positions/topology changed -> re-sync node views
 
                     // Re-inject the parent as a particle sitting exactly on its fixed home. This is
                     // what makes a later expand of this same parent treat it as a survivor instead
@@ -1508,6 +1697,7 @@ int main(int argc, char** argv)
                     }
 
                     graphView.connectionCacheValid_ = false;
+                    graphView.InvalidateNodeViews();  // positions/topology changed -> re-sync node views
                     // Linger one frame (see expand commit) so the overlay covers the reappearing
                     // parent + its edges until this re-bake lands next frame - fixes the one-frame
                     // empty parent + stray (0,0) edges at collapse settle.
@@ -1528,6 +1718,7 @@ int main(int argc, char** argv)
                 if (!physicsCommitPending && !physicsCollapsePending) {
                     physicsSim.ReadBackPositions(layoutEngine->nodePositions_);
                     graphView.connectionCacheValid_ = false;
+                    graphView.InvalidateNodeViews();  // positions/topology changed -> re-sync node views
                     for (const auto& [id, pos] : layoutEngine->nodePositions_)
                         tileCache.MarkDirty(layoutEngine->GetNodeBounds(id));
                     physicsOverlayLinger = true;  // keep overlay one more frame; finalize clears animated set + re-bakes

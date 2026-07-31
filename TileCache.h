@@ -24,7 +24,21 @@ struct Tile {
 class TileCache {
 public:
     static const int TILE_SIZE = 8192;  // Fixed tile dimensions (8192x8192 = ~128MB/tile at RGB565, 2 bytes/px)
-    static int MAX_CACHED_TILES;  // Dynamic limit based on RAM (set at startup)  
+    static const int TILE_BYTES_PER_PIXEL = 2;  // RGB565 (see AllocateTile)
+    static int MAX_CACHED_TILES;  // Dynamic limit based on RAM (set at startup)
+    static int TILE_BUDGET_CEILING;  // Startup budget; upper bound when a lowered cap recovers
+
+    // Memory cost of one allocated tile. Derived from TILE_SIZE/TILE_BYTES_PER_PIXEL so callers
+    // sizing a tile budget can't drift from the format AllocateTile() actually uses.
+    static float TileSizeGB() {
+        return (TILE_SIZE * (float)TILE_SIZE * TILE_BYTES_PER_PIXEL) / (1024.0f * 1024.0f * 1024.0f);
+    }
+
+    // Tiles needed to cover `pixels` along one axis. Rounds UP: a partially covered tile still costs
+    // a full TILE_SIZE^2 allocation, so truncating here understates the grid (and the memory bill).
+    static int TilesToCover(int pixels) {
+        return pixels <= 0 ? 0 : (pixels + TILE_SIZE - 1) / TILE_SIZE;
+    }
 
     TileCache();
     ~TileCache();
