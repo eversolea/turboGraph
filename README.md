@@ -1,4 +1,4 @@
-# FluidGraph
+# turboGraph
 
 **AI Model Analyzers frontend** — a GPU-accelerated node graph viewer built for AI model architectures at
 extreme scale, with interactive pan, zoom, and fluid physics that animate subgraphs as they expand and
@@ -67,6 +67,19 @@ doesn't hold the GPU at 100%. Tiles re-bake only when something actually changes
 
 ## Building and running
 
+**Clone with submodules** — Dear ImGui is a submodule, and the build patches its `imconfig.h`, so it must
+be present before configuring:
+
+```bash
+git clone --recursive https://github.com/eversolea/turboGraph.git
+```
+
+Already cloned without `--recursive`? Run:
+
+```bash
+git submodule update --init --recursive
+```
+
 **Configure and build** (Windows / Visual Studio 2022):
 
 ```bash
@@ -77,7 +90,7 @@ cmake --build build --config Release
 **Run:**
 
 ```bash
-./build/Release/MyImGuiProject.exe
+./build/Release/turboGraph.exe
 ```
 
 ### Command-line options
@@ -94,7 +107,7 @@ cmake --build build --config Release
 Start here to see it working at scale — this auto-sizes the graph to your machine:
 
 ```bash
-./build/Release/MyImGuiProject.exe --data grid --debug
+./build/Release/turboGraph.exe --data grid --debug
 ```
 
 **Controls:** right-drag to pan, mouse wheel to zoom, left-drag to move nodes.
