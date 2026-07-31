@@ -1,152 +1,98 @@
+cmake_minimum_required(VERSION 3.10)
+project(MyImGuiProject)
 
-cmake_minimum_required(VERSION 3.5 FATAL_ERROR)
 set(CMAKE_CXX_STANDARD 17)
-project(gvk)
-list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/cmake/")
-if(CMAKE_INSTALL_PREFIX_INITIALIZED_TO_DEFAULT)
-    set(CMAKE_INSTALL_PREFIX "${PROJECT_SOURCE_DIR}/install/" CACHE PATH "..." FORCE)
-endif()
-include(gvk.build)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-################################################################################
-# Vulkan SDK options
-set(VK_NO_PROTOTYPES ON CACHE BOOL "")
-set(gvk-Vulkan-SDK_EXTRACT OFF CACHE BOOL "")
-set(gvk-Vulkan-SDK_VERSION 1.4.335.0 CACHE STRING "")
-set(Vulkan-Headers_VERSION 2fa203425eb4af9dfc6b03f97ef72b0b5bcb8350) # vulkan-sdk-1.4.335.0
+# List ImGui source files
+set(IMGUI_SOURCES
+    imgui/imgui.cpp
+    imgui/imgui_draw.cpp
+    imgui/imgui_tables.cpp
+    imgui/imgui_widgets.cpp
+    imgui/backends/imgui_impl_sdl2.cpp
+    imgui/backends/imgui_impl_opengl3.cpp
+)
 
-set(gvk-Vulkan-SDK_URL_LINUX     "https://sdk.lunarg.com/sdk/download/${gvk-Vulkan-SDK_VERSION}/linux"   CACHE STRING "")
-set(gvk-Vulkan-SDK_PACKAGE_LINUX "vulkansdk-linux-x86_64-${gvk-Vulkan-SDK_VERSION}.tar.xz"               CACHE STRING "")
-set(gvk-Vulkan-SDK_SHA256_LINUX  ccab8047f33ef848e3928c7fdd19987b35da3085ad20178f473acc230fa3c5f2        CACHE STRING "")
+# Add your main source files
+set(SOURCES
+    main.cpp
+    TileCache.cpp
+    TileCache.h
+    nodes.cpp
+    nodes.h
+    DataModel.cpp
+    DataModel.h
+    LayoutEngine.cpp
+    LayoutEngine.h
+    GPURenderer.cpp
+    GPURenderer.h
+    PhysicsLayoutSimulation.cpp
+    PhysicsLayoutSimulation.h
+    GLFunctions.h
+    BMFont.cpp
+    BMFont.h
+    ${IMGUI_SOURCES}
+)
 
-set(gvk-Vulkan-SDK_URL_WIN32     "https://sdk.lunarg.com/sdk/download/${gvk-Vulkan-SDK_VERSION}/windows" CACHE STRING "")
-set(gvk-Vulkan-SDK_PACKAGE_WIN32 "vulkansdk-windows-X64-${gvk-Vulkan-SDK_VERSION}.exe"                   CACHE STRING "")
-set(gvk-Vulkan-SDK_SHA256_WIN32  15096bafc1488177b094fe5f5c8070e8cb5331d665f6905ebbaa44a75cfa316c        CACHE STRING "")
+# Uncomment ImDrawIdx line in imgui.h
+set(IMGUI_H_PATH "${CMAKE_CURRENT_SOURCE_DIR}/imgui/imconfig.h")
+file(READ ${IMGUI_H_PATH} IMGUI_H_CONTENT)
+string(REPLACE "//#define ImDrawIdx unsigned int" "#define ImDrawIdx unsigned int" IMGUI_H_CONTENT "${IMGUI_H_CONTENT}
+")
+file(WRITE ${IMGUI_H_PATH} "${IMGUI_H_CONTENT}")
 
-if(UNIX AND NOT APPLE)
-    set(gvk-Vulkan-SDK_URL     "${gvk-Vulkan-SDK_URL_LINUX}"     CACHE STRING "")
-    set(gvk-Vulkan-SDK_PACKAGE "${gvk-Vulkan-SDK_PACKAGE_LINUX}" CACHE STRING "")
-    set(gvk-Vulkan-SDK_SHA256   ${gvk-Vulkan-SDK_SHA256_LINUX}   CACHE STRING "")
-elseif(WIN32)
-    set(gvk-Vulkan-SDK_URL     "${gvk-Vulkan-SDK_URL_WIN32}"     CACHE STRING "")
-    set(gvk-Vulkan-SDK_PACKAGE "${gvk-Vulkan-SDK_PACKAGE_WIN32}" CACHE STRING "")
-    set(gvk-Vulkan-SDK_SHA256   ${gvk-Vulkan-SDK_SHA256_WIN32}   CACHE STRING "")
-endif()
+# Create executable
+add_executable(${PROJECT_NAME} ${SOURCES})
 
-################################################################################
-# Default options
-option(gvk-default_ENABLED           "" ON)
-option(gvk-default_INSTALL_ARTIFACTS "" ON)
-option(gvk-default_INSTALL_HEADERS   "" ON)
+# Set Visual Studio working directory to executable directory (where assets are copied)
+set_target_properties(${PROJECT_NAME} PROPERTIES
+    VS_DEBUGGER_WORKING_DIRECTORY "$<TARGET_FILE_DIR:${PROJECT_NAME}>"
+)
 
-################################################################################
-# External modules
-macro(gvk_declare_external_module external-module enabled)
-    option(${external-module}_ENABLED           "" ${enabled})
-    option(${external-module}_INSTALL_ARTIFACTS "" ${gvk-default_INSTALL_ARTIFACTS})
-    option(${external-module}_INSTALL_HEADERS   "" ${gvk-default_INSTALL_HEADERS})
-    list(APPEND external-modules ${external-module})
-endmacro()
+# Include directories for ImGui and imnodes headers
+target_include_directories(${PROJECT_NAME} PRIVATE
+    imgui
+    imgui/backends
+)
 
-function(gvk_enable_external_module external-module)
-    set(${external-module}_ENABLED           ON                               CACHE BOOL "")
-    set(${external-module}_INSTALL_ARTIFACTS ${gvk-default_INSTALL_ARTIFACTS} CACHE BOOL "")
-    set(${external-module}_INSTALL_HEADERS   ${gvk-default_INSTALL_HEADERS}   CACHE BOOL "")
-    include(external/${external-module})
-endfunction()
+#Take care of dependincies SDL2 (for timing) and OpenGL backend
+find_package(OpenGL REQUIRED)
+target_include_directories(${PROJECT_NAME} PRIVATE sdl2/include)
+target_link_libraries(${PROJECT_NAME} PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/sdl2/lib/x64/SDL2.lib"
+    "${CMAKE_CURRENT_SOURCE_DIR}/sdl2/lib/x64/SDL2main.lib"
+    OpenGL::GL
+)
 
-gvk_declare_external_module(boost-asio            ${gvk-default_ENABLED})
-gvk_declare_external_module(boost-multiprecision  ${gvk-default_ENABLED})
-gvk_declare_external_module(cereal                ${gvk-default_ENABLED})
-gvk_declare_external_module(glfw                  ${gvk-default_ENABLED})
-gvk_declare_external_module(glm                   ${gvk-default_ENABLED})
-gvk_declare_external_module(glslang               ${gvk-default_ENABLED})
-gvk_declare_external_module(imgui                 ${gvk-default_ENABLED})
-gvk_declare_external_module(pybind11              OFF)
-gvk_declare_external_module(SPIRV-Cross           ${gvk-default_ENABLED})
-gvk_declare_external_module(SPIRV-Headers         ${gvk-default_ENABLED})
-gvk_declare_external_module(SPIRV-Tools           ${gvk-default_ENABLED})
-gvk_declare_external_module(stb                   ${gvk-default_ENABLED})
-gvk_declare_external_module(tinyxml2              ${gvk-default_ENABLED})
-gvk_declare_external_module(Vulkan                ${gvk-default_ENABLED})
-gvk_declare_external_module(VulkanMemoryAllocator ${gvk-default_ENABLED})
+add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    "${CMAKE_CURRENT_SOURCE_DIR}/sdl2/lib/x64/SDL2.dll"
+    $<TARGET_FILE_DIR:${PROJECT_NAME}>
+)
+add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+    "${CMAKE_CURRENT_SOURCE_DIR}/sdl2/lib/x64/SDL3.dll"
+    $<TARGET_FILE_DIR:${PROJECT_NAME}>
+)
 
-foreach(external-module IN LISTS external-modules)
-    if(${external-module}_ENABLED)
-        gvk_enable_external_module(${external-module})
-    endif()
-endforeach()
+# Copy shaders and fonts to executable directory only
+# (Visual Studio: set working directory to $(TargetDir) or run .exe directly)
+add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+    "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
+    $<TARGET_FILE_DIR:${PROJECT_NAME}>/shaders
+    COMMENT "Copying shaders to executable directory"
+)
 
-################################################################################
-# GVK modules
-macro(gvk_decalre_module gvk-module enabled)
-    option(${gvk-module}_ENABLED           "" ${enabled})
-    option(${gvk-module}_INSTALL_ARTIFACTS "" ${gvk-default_INSTALL_ARTIFACTS})
-    option(${gvk-module}_INSTALL_HEADERS   "" ${gvk-default_INSTALL_HEADERS})
-    list(APPEND gvk-modules ${gvk-module})
-endmacro()
+add_custom_command(TARGET ${PROJECT_NAME} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+    "${CMAKE_CURRENT_SOURCE_DIR}/font"
+    $<TARGET_FILE_DIR:${PROJECT_NAME}>/font
+    COMMENT "Copying fonts to executable directory"
+)
 
-function(gvk_enable_module gvk-module)
-    set(${gvk-module}_ENABLED           ON                               CACHE BOOL   "")
-    set(${gvk-module}_INSTALL_ARTIFACTS ${gvk-default_INSTALL_ARTIFACTS} CACHE BOOL   "")
-    set(${gvk-module}_INSTALL_HEADERS   ${gvk-default_INSTALL_HEADERS}   CACHE BOOL   "")
-    set(${gvk-module}_SOURCE_DIRECTORY  ${gvk-module}                    CACHE STRING "")
-    if(EXISTS "${${gvk-module}_SOURCE_DIRECTORY}/dependencies.cmake")
-        include("${${gvk-module}_SOURCE_DIRECTORY}/dependencies.cmake")
-    endif()
-endfunction()
-
-set(gvk-ide-folder "" CACHE STRING "")
-gvk_decalre_module(gvk-binding-info       ${gvk-default_ENABLED})
-gvk_decalre_module(gvk-command-structures ${gvk-default_ENABLED})
-gvk_decalre_module(gvk-containers         ${gvk-default_ENABLED})
-gvk_decalre_module(gvk-cppgen             ${gvk-default_ENABLED})
-gvk_decalre_module(gvk-format-info        ${gvk-default_ENABLED})
-gvk_decalre_module(gvk-gui                ${gvk-default_ENABLED})
-gvk_decalre_module(gvk-handles            ${gvk-default_ENABLED})
-gvk_decalre_module(gvk-layer              ${gvk-default_ENABLED})
-gvk_decalre_module(gvk-math               ${gvk-default_ENABLED})
-gvk_decalre_module(gvk-pipeline-explorer  ${gvk-default_ENABLED})
-gvk_decalre_module(gvk-python             OFF)
-gvk_decalre_module(gvk-reference          ${gvk-default_ENABLED})
-gvk_decalre_module(gvk-restore-info       OFF)
-gvk_decalre_module(gvk-restore-point      OFF)
-gvk_decalre_module(gvk-runtime            ${gvk-default_ENABLED})
-gvk_decalre_module(gvk-spirv              ${gvk-default_ENABLED})
-gvk_decalre_module(gvk-state-tracker      ${gvk-default_ENABLED})
-gvk_decalre_module(gvk-string             ${gvk-default_ENABLED})
-gvk_decalre_module(gvk-structures         ${gvk-default_ENABLED})
-gvk_decalre_module(gvk-system             ${gvk-default_ENABLED})
-gvk_decalre_module(gvk-unique-handles     ${gvk-default_ENABLED})
-gvk_decalre_module(gvk-virtual-swapchain  ${gvk-default_ENABLED})
-gvk_decalre_module(gvk-xml                ${gvk-default_ENABLED})
-
-foreach(gvk-module IN LISTS gvk-modules)
-    if(${gvk-module}_ENABLED)
-        gvk_enable_module(${gvk-module})
-    endif()
-endforeach()
-
-foreach(gvk-module IN LISTS gvk-modules)
-    if(${gvk-module}_ENABLED)
-        add_subdirectory(${${gvk-module}_SOURCE_DIRECTORY})
-    endif()
-endforeach()
-
-################################################################################
-# GVK samples and tests options
-option(gvk-build-samples "" ${gvk-default_ENABLED})
-option(gvk-build-tests   "" ${gvk-default_ENABLED})
-option(gvk-run-tests     "" ${gvk-build-tests})
-
-if(gvk-build-samples)
-    add_subdirectory(samples)
-endif()
-
-if(gvk-build-tests)
-    include(external/googletest)
-endif()
-
-################################################################################
-# Install
-gvk_install_package()
+# If you use additional dependencies (e.g., OpenGL, GLFW), link them here.
+# For example:
+# find_package(OpenGL REQUIRED)
+# target_link_libraries(${PROJECT_NAME} PRIVATE OpenGL::GL)
