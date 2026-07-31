@@ -495,6 +495,65 @@ GetTile(tileX, tileY):
 
 **Impact:** Only allocates tiles that are actually used
 
+### 6. RGB565 Tile Format (TileCache.cpp:56-63)
+
+**Problem:** 32-bit SRGB8_ALPHA8 tiles cost 256 MB each, so RAM capped the node count at ~300k
+**Solution:** Store tiles as 16-bit RGB565 (2 bytes/pixel instead of 4)
+
+Safe to drop alpha: tiles are cleared opaque and tile the world with no gaps, so the composite
+blit never reads a tile's own alpha. No change to the tiling, render, or composite paths.
+
+**Impact:** Tile cost halves 256 MB → 128 MB, roughly doubling the node ceiling (~300k → 650k)
+
+**Tradeoff:** There is no 16-bit sRGB format, so this is a *linear* store — the GPU no longer does
+the sRGB→linear convert on sample. Baked colors are pre-darkened by `pow(c, 2.2)` in
+`LinearizeForTile()` (nodes.cpp:19) to compensate. Apply that only to tile-baked colors; overlay
+colors draw to the default framebuffer and never shifted.
+
+### 7. Hoisting Tile-Invariant Work (nodes.cpp:872, :931)
+
+**Problem:** Two expensive operations ran *inside* the per-tile loop despite producing identical
+results for every tile. Both were O(nodes × tiles) — at 650k nodes × 200 tiles that's ~130M rect
+tests to draw the same pixels either way.
+
+**Solution:** Run each once per bake instead of once per tile
+
+- `SyncNodeViews()` — populates `nodeViewCache_` + `expandedParentIds_`, guarded by `nodeViewsSynced_`
+- `BuildEdgeRenderCache()` — resolves every edge's world geometry, guarded by `edgeRenderCacheValid_`
+
+Per-tile work drops to the cheap part only: reject edges whose precomputed bbox misses the tile,
+then upload.
+
+**Correctness constraint:** the sync must complete *fully* before any tile renders. Edge geometry
+and subgraph-boundary boxes read positions of nodes *outside* the current tile, so culling this
+per-tile would drop edges and half-draw nodes straddling a seam.
+
+### 8. Spatial Bucketing (nodes.cpp:434-489, :940)
+
+**Problem:** Even with the hoist above, each tile still *scanned the whole graph* and culled — the
+tile count was a multiplier on all node and edge work.
+
+**Solution:** Bucket each node/edge once into the tiles it overlaps; each tile then iterates only
+its own bucket
+
+```pseudocode
+BuildNodeBuckets():                       // nodeIdsByTile_ from nodeViewCache_
+    FOR each visible node:
+        FOR each tile its area_node_ overlaps:
+            bucket[tile].push(node id)
+
+RenderToTile(tile):
+    FOR each node id in bucket[tile]:     // not all 650k nodes
+        exact bbox test, then draw
+```
+
+**Impact:** Converts O(nodes × tiles) → O(nodes + tiles). Combined with #7, startup dropped from
+**~60 s to ~3 s** at 650k nodes (~20×). Startup is the worst case because every tile is dirty at once.
+
+**Note:** Buckets are tile-granular (whole 8192² cells) while `culling_rect_` may be a sub-rect, so
+the exact bbox test after the bucket lookup is still required — it just runs on a handful of
+candidates instead of the whole graph.
+
 ---
 
 ## Coordinate Systems & Transforms
@@ -645,10 +704,13 @@ uv1 = (1.0, 0.0)  // ImGui bottom-right = OpenGL top-right
 The system can handle unlimited nodes because:
 - Performance scales with viewport size, not node count
 - Viewport culling ensures only visible nodes are rendered
+- Spatial bucketing keeps per-tile cost independent of total graph size
 - Tile caching ensures only dirty tiles are re-rendered
 - LRU eviction keeps memory usage bounded
 - Sparse allocation only creates tiles with nodes
 
+**Current ceiling: ~650k nodes** on 32 GB RAM / 10 GB VRAM (Windows 11 x64), set by RAM — each
+8192² RGB565 tile costs 128 MB (see optimization #6).
 ---
 
 ## File Structure
