@@ -84,6 +84,71 @@ float GetUsedPhysicalRAM_GB() {
 #endif
 }
 
+// Commit headroom (pagefile-backed) in GB, i.e. ullAvailPageFile.
+//
+// Distinct from free physical RAM and worth tracking separately: Windows charges a tile's FULL byte
+// count against the commit limit the moment it is allocated, whether or not those pages are ever
+// resident. Physical RAM can look comfortable while commit is nearly gone - measured here at 146 tiles
+// (18.25 GB of tile bytes): working set 11.9 GB but private/commit 21.4 GB. Commit exhaustion is what
+// fails allocations outright, so it is the constraint behind the silent crashes at high node counts,
+// where the tile set plus the node/edge structures outran commit while free RAM still read fine.
+//
+// IMPORTANT: this is an instantaneous reading and NOT a ceiling. With a system-managed pagefile Windows
+// grows the pagefile on demand, which RAISES the commit limit, so a small reading here does not mean an
+// allocation would fail - it means the OS would expand backing store to satisfy it. Budget against
+// GetEffectiveCommit_GB() instead, which adds that growth room. Using this value directly as a limit
+// throttled the tile cache far below what the machine could run (see kDiskReserveGB).
+float GetAvailableCommit_GB() {
+#ifdef _WIN32
+    MEMORYSTATUSEX memInfo;
+    memInfo.dwLength = sizeof(MEMORYSTATUSEX);
+    GlobalMemoryStatusEx(&memInfo);
+    return (float)memInfo.ullAvailPageFile / (1024.0f * 1024.0f * 1024.0f);
+#else
+    return 8.0f;  // Conservative default for Linux/Mac
+#endif
+}
+
+// Disk space left untouched when counting pagefile growth room. The pagefile can in principle grow until
+// the volume is full; letting the tile budget bank on that would trade a graph nobody asked for against
+// a wedged OS, so a fixed slice of the disk is never counted as commit.
+static const float kDiskReserveGB = 8.0f;
+
+// Free space on the volume holding the pagefile, i.e. how far the commit limit can still grow.
+float GetPagefileVolumeFree_GB() {
+#ifdef _WIN32
+    ULARGE_INTEGER freeBytesAvailable;
+    // The system pagefile lives on the Windows volume; GetWindowsDirectory gives us that root without
+    // assuming a drive letter.
+    char winDir[MAX_PATH] = {0};
+    if (!GetWindowsDirectoryA(winDir, MAX_PATH)) return 0.0f;
+    char root[4] = { winDir[0], ':', '\\', '\0' };
+    if (!GetDiskFreeSpaceExA(root, &freeBytesAvailable, NULL, NULL)) return 0.0f;
+    return (float)freeBytesAvailable.QuadPart / (1024.0f * 1024.0f * 1024.0f);
+#else
+    return 0.0f;
+#endif
+}
+
+// Commit we can actually count on: what is free now, PLUS what the pagefile can still grow into.
+//
+// This is the correction for the tile cache being throttled below its predecessor. Budgeting against the
+// instantaneous available commit alone was wrong twice over on a machine with a small auto-managed
+// pagefile: measured 20.3 GB free commit but only 0.77 GB of a 7.5 GB pagefile actually in use (peak
+// 1.5 GB), with 18 GB of free disk behind it. The commit limit was nowhere near its real ceiling, yet
+// the check reported ~3.3 GB headroom against a 3.2 GB margin and pinned the cap at once - so a layout
+// that used to render stopped completing.
+//
+// Counting growth room makes physical RAM the binding limit again, which is the intended design: RAM is
+// the resource whose exhaustion actually kills the process, and it is the one the safety margin guards.
+float GetEffectiveCommit_GB() {
+    float growthRoom = GetPagefileVolumeFree_GB() - kDiskReserveGB;
+    if (growthRoom < 0.0f) growthRoom = 0.0f;
+    return GetAvailableCommit_GB() + growthRoom;
+}
+
+float TilePhysicalCostGB();  // defined with the tile budget model below
+
 //Memory Enforcer
 // Returns true if memory is within safe limits, false if critically high
 // STRATEGY: Check total system RAM usage (all processes) and keep safetyMarginGB free
@@ -103,6 +168,12 @@ bool EnforceMemoryLimits(TileCache& tileCache, float totalSystemRAM_GB, float sa
     float usedSystemRAM_GB = GetUsedPhysicalRAM_GB();
     float freeSystemRAM_GB = totalSystemRAM_GB - usedSystemRAM_GB;
 
+    // Commit headroom, counting pagefile growth room. MUST be the effective value, not the instantaneous
+    // one: with a system-managed pagefile a low instantaneous reading just means Windows would grow the
+    // file, so throttling on it stalls allocations the OS would have happily backed. Gating on the raw
+    // value here is exactly what froze the cap mid-bake and made layouts stop completing.
+    float availCommit_GB = GetEffectiveCommit_GB();
+
     // Also get our process usage for informational purposes
     PROCESS_MEMORY_COUNTERS_EX pmc;
     float ourProcessGB = 0.0f;
@@ -121,17 +192,30 @@ bool EnforceMemoryLimits(TileCache& tileCache, float totalSystemRAM_GB, float sa
     // the next check still read low, lowered the cap again, and kept going until the driver caught up -
     // tens of tiles gone over a fraction-of-a-tile shortfall, and the cap never recovered afterward.
     // Eviction is now driven only by EvictLRU() enforcing this cap, i.e. when tiles genuinely exceed it.
-    if (freeSystemRAM_GB < safetyMarginGB) {
+    //
+    // Either resource running short freezes allocation, but they get different thresholds because they
+    // fail differently. RAM keeps the full safety margin - overrunning it means Windows kills us. Commit
+    // only needs room for the tile actually in flight: it has already had kDiskReserveGB held back inside
+    // GetEffectiveCommit_GB(), and running short grows the pagefile rather than killing the process.
+    // Charging the RAM margin against commit too (the earlier version) double-counted it and tripped this
+    // branch immediately, which is what capped the tile cache below its old value.
+    const float commitFloorGB = TileCache::TileSizeGB() * 2.0f;
+    bool lowRAM = freeSystemRAM_GB < safetyMarginGB;
+    bool lowCommit = availCommit_GB < commitFloorGB;
+
+    if (lowRAM || lowCommit) {
         int currentAllocated = tileCache.GetAllocatedTileCount();
 
         // Freeze allocation at the current level. Only ever lowers the cap to what is already allocated,
         // so this cannot trigger an eviction by itself.
         if (currentAllocated < TileCache::MAX_CACHED_TILES) {
-            printf("\n*** Low RAM: %.1f GB free (target: %.1f GB) - pausing tile allocation ***\n",
-                freeSystemRAM_GB, safetyMarginGB);
+            printf("\n*** Low %s: %.1f GB free RAM, %.1f GB usable commit (floors: %.1f / %.2f GB)"
+                   " - pausing tile allocation ***\n",
+                lowCommit ? "commit" : "RAM", freeSystemRAM_GB, availCommit_GB,
+                safetyMarginGB, commitFloorGB);
             printf("    System total: %.1f GB, Used: %.1f GB (our process: %.1f GB)\n",
                 totalSystemRAM_GB, usedSystemRAM_GB, ourProcessGB);
-            printf("    Holding %d cached tiles; will resume if RAM frees up\n", currentAllocated);
+            printf("    Holding %d cached tiles; will resume if memory frees up\n", currentAllocated);
             TileCache::MAX_CACHED_TILES = currentAllocated;
         }
 
@@ -146,10 +230,16 @@ bool EnforceMemoryLimits(TileCache& tileCache, float totalSystemRAM_GB, float sa
     // recovering the instant we cross back would re-allocate, dip below again and oscillate.
     const float kRecoveryHysteresisGB = TileCache::TileSizeGB() * 2.0f;
     if (TileCache::MAX_CACHED_TILES < TileCache::TILE_BUDGET_CEILING &&
-        freeSystemRAM_GB > safetyMarginGB + kRecoveryHysteresisGB) {
-        // Step up by the headroom actually available, so recovery tracks real RAM rather than a guess.
-        int affordable = (int)((freeSystemRAM_GB - safetyMarginGB - kRecoveryHysteresisGB)
-                               / TileCache::TileSizeGB());
+        freeSystemRAM_GB > safetyMarginGB + kRecoveryHysteresisGB &&
+        availCommit_GB > commitFloorGB + kRecoveryHysteresisGB) {
+        // Step up by the headroom actually available, so recovery tracks real memory rather than a guess.
+        // Gated on BOTH resources at their own per-tile cost and their own floor - commit uses
+        // commitFloorGB, not the RAM safety margin, for the reasons given at the pressure check above.
+        int affordableRAM = (int)((freeSystemRAM_GB - safetyMarginGB - kRecoveryHysteresisGB)
+                                  / TilePhysicalCostGB());
+        int affordableCommit = (int)((availCommit_GB - commitFloorGB - kRecoveryHysteresisGB)
+                                     / TileCache::TileSizeGB());
+        int affordable = affordableRAM < affordableCommit ? affordableRAM : affordableCommit;
         if (affordable > 0) {
             int raised = TileCache::MAX_CACHED_TILES + affordable;
             TileCache::MAX_CACHED_TILES = raised > TileCache::TILE_BUDGET_CEILING
@@ -195,22 +285,61 @@ float GetGPU_VRAM_GB() {
     return 4.0f;
 }
 
+// Fraction of a tile's bytes that actually lands in PHYSICAL RAM.
+//
+// A tile reserves TILE_SIZE^2 * 2 bytes, but that is its COMMIT cost, not its physical cost. Tiles are
+// GL textures: part of the set is resident in VRAM at any moment, and the driver's system-memory copy of
+// that part is not charged to our working set. Measured on a 31.7 GB / 9.2 GB-VRAM machine baking a
+// 128-tile layout (16.0 GB of tile bytes): free RAM fell 21.5 -> 10.0 GB, i.e. 11.5 GB physical for
+// 16.0 GB of bytes = 0.72. Rounded UP to 0.75 to stay pessimistic.
+//
+// This is the correction for the budget being far too conservative. Charging every tile its FULL bytes
+// against free physical RAM (the previous model) over-charges by whatever the GPU holds, so allocation
+// stopped with ~8 GB of RAM still free and the auto-sized node count came out well below what the
+// machine can render. Note the safety margin could NOT have fixed that: even at margin 0 the old model
+// yields 172 tiles = 21.5 GB of bytes = ~15.5 GB physical, still leaving ~6 GB unused. The error was in
+// the per-tile cost (~1.4x too high), not in the margin.
+//
+// A fraction rather than a lump VRAM credit: the RAM/VRAM split scales with tile count, so this stays
+// correct on cards whose VRAM is larger or smaller than any one layout's tile bytes.
+static const float kTileResidentFraction = 0.75f;
+
+// Physical-RAM cost of one allocated tile, as opposed to TileSizeGB() which is its commit cost.
+float TilePhysicalCostGB() {
+    return TileCache::TileSizeGB() * kTileResidentFraction;
+}
+
 // How many tiles fit in memory. Tile cost is content-independent (an RGB565 tile reserves
 // TILE_SIZE^2 * 2 bytes whether it holds nodes or not), so the per-tile figure is exact.
 //
-// Budgeted against free RAM ALONE: VRAM is neither added to it nor used as a cap. Two measurements from
-// a 10 GB card pin this down:
-//   - 207 allocated tiles (25.9 GB of tile bytes) coexisted on that card, so the driver pages tiles
-//     between VRAM and system memory. VRAM is virtualized and is NOT a hard ceiling on tile count.
-//   - The process held 21.7 GB of RAM at that point, i.e. nearly the full tile bytes. So a tile's real
-//     cost is its bytes in system RAM, whether or not it is currently resident in VRAM.
-// Together: RAM is the binding constraint. Adding VRAM to the budget over-commits (it authorizes tiles
-// that push RAM into the safety margin); capping by VRAM under-commits badly (it would have refused
-// tiles this card demonstrably ran).
+// Two independent limits, both real, so this takes the MIN:
+//   physical - free RAM minus the safety margin, at TilePhysicalCostGB() per tile. Exceeding it means
+//              Windows kills the process (it does not fail the allocation first; see SAFETY_MARGIN_GB).
+//   commit   - available pagefile-backed commit, at the FULL TileSizeGB() per tile, since commit is
+//              charged on allocation regardless of residency. The old physical-only model ignored this
+//              entirely, and it is the limit behind the silent crashes: at high node counts the tile set
+//              plus the node/edge structures exhausted commit while free RAM still looked healthy, so
+//              nothing throttled and an allocation failed hard. Measured at 146 tiles (18.25 GB of tile
+//              bytes): working set 11.9 GB but commit 21.4 GB, against a 39.3 GB commit limit.
+//
+// VRAM is neither added nor used as a cap: 207 allocated tiles (25.9 GB of tile bytes) coexisted on a
+// 10 GB card, so the driver pages tiles between VRAM and system memory and VRAM is NOT a tile ceiling.
+// Its effect on the budget is already captured by kTileResidentFraction.
 int TileBudgetForMemory(float safetyMarginGB) {
     float usableRAM = (GetSystemRAM_GB() - GetUsedPhysicalRAM_GB()) - safetyMarginGB;
     if (usableRAM < 0.0f) usableRAM = 0.0f;
-    return (int)(usableRAM / TileCache::TileSizeGB());
+    int byPhysical = (int)(usableRAM / TilePhysicalCostGB());
+
+    // Commit, counting pagefile growth room - see GetEffectiveCommit_GB() for why the instantaneous
+    // reading must not be used here. No safety margin is subtracted: the margin exists to keep the OS off
+    // the RAM cliff, and commit has no equivalent cliff (running short makes Windows grow the pagefile,
+    // not kill the process). kDiskReserveGB already holds back the disk this would grow into, so taking
+    // the RAM margin out again here would double-charge and is what pinned the cap below the old budget.
+    float usableCommit = GetEffectiveCommit_GB();
+    if (usableCommit < 0.0f) usableCommit = 0.0f;
+    int byCommit = (int)(usableCommit / TileCache::TileSizeGB());
+
+    return byPhysical < byCommit ? byPhysical : byCommit;
 }
 
 // Tiles the layout for `nodes` grid nodes will actually need. Rounds up per axis: partial tiles on the
@@ -273,7 +402,8 @@ int CheckTileSafety(int width, int height, const char* context = "layout", const
         printf("System RAM: %.1f GB total\n", systemRAM_GB);
         printf("GPU VRAM: %.1f GB %s\n", gpuVRAM_GB,
                (gpuVRAM_GB == 4.0f || gpuVRAM_GB == 12.0f) ? "(estimated)" : "(detected)");
-        printf("Note: Tile allocation enforced at runtime (stops when < %.1f GB RAM free)\n", SAFETY_MARGIN_GB);
+        printf("Note: Tile allocation enforced at runtime (stops when < %.1f GB RAM or commit free)\n",
+               SAFETY_MARGIN_GB);
         printf("=============================\n\n");
     }
 
@@ -291,21 +421,32 @@ int CheckTileSafety(int width, int height, const char* context = "layout", const
     float usedSystemRAM_GB = GetUsedPhysicalRAM_GB();
     float freeSystemRAM_GB = totalSystemRAM_GB - usedSystemRAM_GB;
     float usableRAM_GB = freeSystemRAM_GB - SAFETY_MARGIN_GB;
+    float availCommit_GB = GetEffectiveCommit_GB();
 
-    // Capacity is free RAM alone - VRAM is neither added nor a cap. See TileBudgetForMemory() for the
-    // measurements: the driver pages tiles between VRAM and system memory, so VRAM doesn't limit the
-    // count, but each tile still costs its bytes in RAM whether resident on the GPU or not.
-    int estimatedMaxTiles = (int)(ImMax(usableRAM_GB, 0.0f) / TILE_SIZE_GB);
+    // Delegate to the one budget model so this prediction cannot drift from what the runtime enforces.
+    // A tile costs only part of its bytes in physical RAM but all of them in commit, and the budget is
+    // the min of those two limits - see TileBudgetForMemory().
+    int estimatedMaxTiles = TileBudgetForMemory(SAFETY_MARGIN_GB);
 
     printf("\n=== TILE SAFETY CHECK (%s) ===\n", context);
     printf("World size: %i × %i pixels\n", width, height);
     printf("Tile grid: %i × %i = %d tiles (%.1f GB)\n", tilesX, tilesY, totalTiles, estimatedMem_GB);
     printf("System RAM: %.1f GB total, %.1f GB used, %.1f GB free\n",
            totalSystemRAM_GB, usedSystemRAM_GB, freeSystemRAM_GB);
-    printf("Usable for tiles: %.1f GB (free - %.1f GB safety margin)\n",
-           usableRAM_GB, SAFETY_MARGIN_GB);
-    printf("Estimated max tiles: ~%d tiles at %.2f GB/tile (from %.1f GB usable RAM; %.1f GB VRAM pages)\n",
-           estimatedMaxTiles, TILE_SIZE_GB, ImMax(usableRAM_GB, 0.0f), gpuVRAM_GB);
+    printf("Usable for tiles: %.1f GB RAM (free - %.1f GB margin) / %.1f GB commit"
+           " (%.1f GB free + pagefile growth room, less %.1f GB disk reserve)\n",
+           usableRAM_GB, SAFETY_MARGIN_GB, availCommit_GB,
+           GetAvailableCommit_GB(), kDiskReserveGB);
+    // Per-tile cost differs by resource: only part of a tile is resident in RAM, but all of it is
+    // charged to commit. Print both so it's clear which limit is binding.
+    printf("Per-tile cost: %.3f GB RAM (%.0f%% of %.3f GB resident; %.1f GB VRAM pages the rest)"
+           ", %.3f GB commit\n",
+           TilePhysicalCostGB(), kTileResidentFraction * 100.0f, TILE_SIZE_GB, gpuVRAM_GB, TILE_SIZE_GB);
+    int tilesByRAM = (int)(ImMax(usableRAM_GB, 0.0f) / TilePhysicalCostGB());
+    int tilesByCommit = (int)(ImMax(availCommit_GB, 0.0f) / TILE_SIZE_GB);
+    printf("Estimated max tiles: ~%d tiles (RAM allows %d, commit allows %d - %s is binding)\n",
+           estimatedMaxTiles, tilesByRAM, tilesByCommit,
+           tilesByRAM <= tilesByCommit ? "RAM" : "commit");
 
     if (totalTiles > estimatedMaxTiles) {
         printf("\n*** WARNING: Tile rendering will not complete - will run out of memory ***\n");
@@ -635,9 +776,9 @@ int main(int argc, char** argv)
                 int tileBudget = TileBudgetForMemory(SAFETY_MARGIN_GB);
                 cfg.gridNodeCount = AutoGridNodeCount(*layoutEngine, tileBudget);
                 printf("Default (auto-sized) node count: rendering %d nodes "
-                       "(%d tiles; limited by %.1f GB VRAM / %.1f GB free RAM)\n",
-                       cfg.gridNodeCount, tileBudget, GetGPU_VRAM_GB(),
-                       GetSystemRAM_GB() - GetUsedPhysicalRAM_GB());
+                       "(%d tiles; limited by %.1f GB free RAM / %.1f GB free commit)\n",
+                       cfg.gridNodeCount, tileBudget,
+                       GetSystemRAM_GB() - GetUsedPhysicalRAM_GB(), GetAvailableCommit_GB());
             }
             switch (cfg.dataset) {
                 case AppConfig::Dataset::TestHierarchy:          dataModel->CreateTestHierarchy(); break;
