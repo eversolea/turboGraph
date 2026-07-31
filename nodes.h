@@ -6,6 +6,7 @@
 #include "imgui_internal.h"
 #include <cstdint>
 #include <unordered_map>
+#include <set>
 #include "DataModel.h"
 #include "LayoutEngine.h"
 #include "GPURenderer.h"  // GPUConnectionData is stored by value in the edge cache below
@@ -590,6 +591,31 @@ namespace ImGui
 		void BuildEdgeCache();                 // full rebuild of edgeCache_ + edgeIndexByNode_
 		void ResolveCachedEdge(int index);     // recompute one edge's polyline + bbox from current positions
 		void RefreshEdgesForNodes(const std::vector<int>& movedNodeIds);  // update edges touching moved nodes
+
+		// Node views synced once per bake instead of once per tile. Positions/topology changes must
+		// invalidate this, or tiles bake stale positions.
+		bool nodeViewsSynced_ = false;
+		void SyncNodeViews();
+		void InvalidateNodeViews() { nodeViewsSynced_ = false; }
+
+		// Spatial buckets: each node/edge is assigned once to the tiles it overlaps, so a tile iterates
+		// only its own bucket instead of scanning the whole graph. Turns O(nodes x tiles) into O(nodes + tiles).
+		std::map<std::pair<int,int>, std::vector<int>> nodeIdsByTile_;  // node ids (keys into nodeViewCache_)
+		std::map<std::pair<int,int>, std::vector<int>> edgeIdxByTile_;  // indices into edgeCache_
+		bool spatialBucketsValid_ = false;
+		void BuildNodeBuckets();  // from nodeViewCache_ (call after SyncNodeViews)
+		void BuildEdgeBuckets();  // from edgeCache_ (call after BuildEdgeCache)
+
+		// A dragged node's bucket entry still points at its pre-drag tile. Rebuilding every drag frame
+		// would undo the optimization, so moved nodes/edges are drawn by a separate pass instead.
+		std::set<int> bucketOverrideNodeIds_;
+		std::set<int> bucketOverrideEdgeIdxs_;
+		void MarkBucketOverride(const std::vector<int>& movedNodeIds);
+		bool HasBucketOverrides() const { return !bucketOverrideNodeIds_.empty(); }
+		void InvalidateSpatialBuckets() { spatialBucketsValid_ = false; }
+
+		// Per-tile edge staging buffer, kept across tiles so it retains capacity.
+		std::vector<GPUConnectionData> tileConnScratch_;
 
 		// Retrieves cached NodeView for the given nodeID, or creates and caches it if not found
 		NodeView* GetNodeView(const GraphData::Node& dataNode, ImVec2 position);

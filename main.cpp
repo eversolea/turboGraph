@@ -24,6 +24,9 @@
 #include <limits>
 #include <algorithm>
 #include <chrono>
+#include <cstring>
+#include <cstdlib>
+#include <cmath>
 #include "TileCache.h"
 #include "nodes.h" //Also includes DataMOdel.h and LayoutEngine.h
 #include "GLFunctions.h"
@@ -246,8 +249,97 @@ void RecalculateMinZoom(float& minZoom, float& currentCameraZoom, ImVec2 viewpor
     currentCameraZoom = ImMax(currentCameraZoom, minZoom);
 }
 
-int main(int, char**)
+// ---------------------------------------------------------------------------
+// Command line options
+// ---------------------------------------------------------------------------
+
+enum Dataset {
+    Dataset_LargeHierarchy = 0,  // default (matches previous hardcoded behavior)
+    Dataset_Hierarchy,
+    Dataset_WideHierarchy,
+    Dataset_Grid,
+};
+
+struct AppConfig {
+    Dataset dataset = Dataset_LargeHierarchy;
+    int gridNodeCount = 200000;   // only used by Dataset_Grid
+    int edgeRenderMode = 0;
+};
+
+static void PrintUsage(const char* exeName)
 {
+    printf("Usage: %s [options]\n\n", exeName);
+    printf("Dataset (pick one, default --large-hierarchy):\n");
+    printf("  --hierarchy            Simple test hierarchy (3 roots + 4 children)\n");
+    printf("  --large-hierarchy      Larger test: ~900 nodes, CNN+Transformer+FPN\n");
+    printf("  --wide-hierarchy       Wide test: ~1000 nodes, 10-15 per layer\n");
+    printf("  --grid [N]             Grid of N nodes (default %d, rows auto-sized)\n", AppConfig().gridNodeCount);
+    printf("\nOptions:\n");
+    printf("  --edge-mode N          Edge render mode (default 0)\n");
+    printf("  -h, --help             Show this help and exit\n");
+}
+
+// Returns false if the app should exit (help requested or bad arguments).
+static bool ParseArgs(int argc, char** argv, AppConfig& cfg)
+{
+    const char* exeName = (argc > 0 && argv[0]) ? argv[0] : "MyImGuiProject.exe";
+
+    for (int i = 1; i < argc; ++i) {
+        const char* arg = argv[i];
+
+        // Does the next argument look like a value rather than another flag?
+        bool hasValue = (i + 1 < argc) && (argv[i + 1][0] != '-');
+
+        if (!strcmp(arg, "-h") || !strcmp(arg, "--help")) {
+            PrintUsage(exeName);
+            return false;
+        }
+        else if (!strcmp(arg, "--hierarchy")) {
+            cfg.dataset = Dataset_Hierarchy;
+        }
+        else if (!strcmp(arg, "--large-hierarchy")) {
+            cfg.dataset = Dataset_LargeHierarchy;
+        }
+        else if (!strcmp(arg, "--wide-hierarchy")) {
+            cfg.dataset = Dataset_WideHierarchy;
+        }
+        else if (!strcmp(arg, "--grid")) {
+            cfg.dataset = Dataset_Grid;
+            if (hasValue) {  // node count is optional: "--grid" or "--grid 500000"
+                cfg.gridNodeCount = atoi(argv[++i]);
+                if (cfg.gridNodeCount <= 0) {
+                    printf("Error: --grid needs a positive node count\n\n");
+                    PrintUsage(exeName);
+                    return false;
+                }
+            }
+        }
+        else if (!strcmp(arg, "--edge-mode")) {
+            if (!hasValue) {
+                printf("Error: --edge-mode needs a value\n\n");
+                PrintUsage(exeName);
+                return false;
+            }
+            cfg.edgeRenderMode = atoi(argv[++i]);
+        }
+        else {
+            printf("Error: unknown argument '%s'\n\n", arg);
+            PrintUsage(exeName);
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// Set by ParseArgs in main(), read once during node setup.
+static AppConfig g_config;
+
+int main(int argc, char** argv)
+{
+    if (!ParseArgs(argc, argv, g_config))
+        return 0;
+
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER | SDL_INIT_GAMECONTROLLER) != 0)
     {
         printf("Error: %s\n", SDL_GetError());
@@ -406,10 +498,21 @@ int main(int, char**)
 
             // Step 1: Create data model (simulated backend)
             dataModel = new GraphData::DataModel();
-            //dataModel->CreateNodesGrid(200000);  // 1000 nodes, 33 per row
-            //dataModel->CreateTestHierarchy();  // Simple test: 3 roots + 4 children
-            dataModel->CreateLargeTestHierarchy();  // Larger test: 900 nodes, CNN+Transformer+FPN
-            //dataModel->CreateLargeWideTestHierarchy();  // Wide test: ~1000 nodes, 10-15 per layer
+            switch (g_config.dataset) {
+            case Dataset_Hierarchy:
+                dataModel->CreateTestHierarchy();  // Simple test: 3 roots + 4 children
+                break;
+            case Dataset_WideHierarchy:
+                dataModel->CreateLargeWideTestHierarchy();  // Wide test: ~1000 nodes, 10-15 per layer
+                break;
+            case Dataset_Grid:
+                dataModel->CreateNodesGrid(g_config.gridNodeCount);
+                break;
+            case Dataset_LargeHierarchy:
+            default:
+                dataModel->CreateLargeTestHierarchy();  // Larger test: 900 nodes, CNN+Transformer+FPN
+                break;
+            }
 
             // Step 2: Create layout engine and compute positions
             layoutEngine = new LayoutEngine();
@@ -419,12 +522,17 @@ int main(int, char**)
                 50.0f,   // horizontalSpacing (used for layerSpacing = 2x)
                 50.0f    // verticalSpacing (gap between nodes in same layer)
             );
-            layoutEngine->SetNodesPerRow(447); //For Grid
-
-            // Choose layout algorithm:
-            //layoutEngine->ComputeLayout(*dataModel);          // Grid layout (simple, fast)
-            layoutEngine->ComputeLayoutLayered(*dataModel);  // Layered layout (hierarchical, reduces crossings)
-            layoutEngine->SetEdgeRenderMode(0);
+            if (g_config.dataset == Dataset_Grid) {
+                // Grid rows auto-size to a roughly square world from the node count
+                int perRow = (int)ceilf(sqrtf((float)g_config.gridNodeCount));
+                layoutEngine->SetNodesPerRow(perRow);
+                printf("Grid layout: %d nodes, %d per row\n", g_config.gridNodeCount, perRow);
+                layoutEngine->ComputeLayout(*dataModel);         // Grid layout (simple, fast)
+            }
+            else {
+                layoutEngine->ComputeLayoutLayered(*dataModel);  // Layered layout (hierarchical, reduces crossings)
+            }
+            layoutEngine->SetEdgeRenderMode(g_config.edgeRenderMode);
 
             // Step 3: Set Architecture pointers
             graphView.SetDataModel(dataModel);
@@ -835,6 +943,7 @@ int main(int, char**)
                     graphView.connectionCacheValid_ = false;
                     graphView.activeNodesCacheValid_ = false;
                     graphView.edgeCacheValid_ = false;
+                    graphView.InvalidateNodeViews();
 
                     //Trigger re-render
                     nodesDirty = true;
@@ -884,6 +993,7 @@ int main(int, char**)
                             graphView.connectionCacheValid_ = false;
                             graphView.activeNodesCacheValid_ = false;
                             graphView.edgeCacheValid_ = false;
+                            graphView.InvalidateNodeViews();
 
                             //Trigger re-render
                             nodesDirty = true;
@@ -927,6 +1037,7 @@ int main(int, char**)
                     movedIds.reserve(oldPositions.size());
                     for (const auto& [id, oldPos] : oldPositions) movedIds.push_back(id);
                     graphView.RefreshEdgesForNodes(movedIds);
+                    graphView.MarkBucketOverride(movedIds);  // bucket entries now point at the pre-drag tile
                 }
 
                 // Mark tiles dirty that contain moved nodes + their edges (not all visible tiles!)
@@ -937,6 +1048,13 @@ int main(int, char**)
 
                 nodesDirty = true;
                 isInteracting = true;  // Dragging nodes
+                needsRender = true;
+            }
+
+            // Drag finished: re-bucket from final positions so overrides don't accumulate.
+            if (ImGui::IsMouseReleased(ImGuiMouseButton_Left) && graphView.HasBucketOverrides()) {
+                graphView.InvalidateSpatialBuckets();
+                nodesDirty = true;
                 needsRender = true;
             }
         }

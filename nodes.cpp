@@ -625,16 +625,8 @@ namespace ImGui
 		edgeIndexByNode_.clear();
 		edgeCache_.reserve(dataModel->GetConnections().size());
 
-		// Endpoints are read from node views; ensure every active node has one (the per-tile loop only
-		// syncs on-tile nodes). This runs only on a topology change, so the full pass is acceptable.
-		if (!activeNodesCacheValid_) {
-			activeNodesCache_ = layoutEngine->GetActiveNodes(*dataModel);
-			activeNodesCacheValid_ = true;
-		}
-		for (const GraphData::Node* dataNode : activeNodesCache_) {
-			if (layoutEngine->HasNodePosition(dataNode->id))
-				GetNodeView(*dataNode, layoutEngine->GetNodePosition(dataNode->id));
-		}
+		// Endpoints are read from node views, so every active node needs one first.
+		if (!nodeViewsSynced_) SyncNodeViews();
 
 		for (const auto& conn : dataModel->GetConnections()) {
 			int srcNodeId = conn.sourceNodeId;
@@ -669,6 +661,8 @@ namespace ImGui
 			edgeIndexByNode_[srcNodeId].push_back(index);
 			if (dstNodeId != srcNodeId) edgeIndexByNode_[dstNodeId].push_back(index);
 		}
+
+		spatialBucketsValid_ = false;  // edge indices moved -> buckets stale
 	}
 
 	// Update only the cached edges touching the given nodes (e.g. after a drag), so their endpoints
@@ -685,6 +679,92 @@ namespace ImGui
 		for (int idx : toUpdate) ResolveCachedEdge(idx);
 	}
 
+	// Populate the node-view cache for every active node. Tile-invariant, so it runs once per bake
+	// rather than once per tile. Must complete before any tile renders: edge geometry and subgraph
+	// boundary boxes read positions of nodes outside the tile being drawn.
+	void GraphView::SyncNodeViews()
+	{
+		if (!activeNodesCacheValid_) {
+			activeNodesCache_ = layoutEngine->GetActiveNodes(*dataModel);
+			activeNodesCacheValid_ = true;
+		}
+
+		for (const GraphData::Node* dataNode : activeNodesCache_) {
+			if (layoutEngine->HasNodePosition(dataNode->id))
+				GetNodeView(*dataNode, layoutEngine->GetNodePosition(dataNode->id));
+		}
+
+		// An expanded parent's subgraph boundary box is measured from its children's views. A child that
+		// is itself expanded isn't in the active list, so sync it explicitly.
+		for (int parentId : layoutEngine->expandedNodes_) {
+			const GraphData::Node* parent = dataModel->GetNode(parentId);
+			if (!parent) continue;
+			for (int childId : parent->childNodeIds) {
+				const GraphData::Node* child = dataModel->GetNode(childId);
+				if (child && layoutEngine->HasNodePosition(childId))
+					GetNodeView(*child, layoutEngine->GetNodePosition(childId));
+			}
+		}
+
+		nodeViewsSynced_ = true;
+		spatialBucketsValid_ = false;  // node views moved or appeared -> buckets stale
+	}
+
+	// Inclusive tile range covering a world rect. Integer division truncates toward zero, so negative
+	// coordinates must clamp to 0 or off-world geometry lands in the origin tile's bucket.
+	static inline void TileRangeForRect(const ImVec2& mn, const ImVec2& mx,
+	                                    int& x0, int& y0, int& x1, int& y1)
+	{
+		const float TS = (float)TileCache::TILE_SIZE;
+		x0 = mn.x < 0.0f ? 0 : (int)(mn.x / TS);
+		y0 = mn.y < 0.0f ? 0 : (int)(mn.y / TS);
+		x1 = mx.x < 0.0f ? 0 : (int)(mx.x / TS);
+		y1 = mx.y < 0.0f ? 0 : (int)(mx.y / TS);
+	}
+
+	void GraphView::BuildNodeBuckets()
+	{
+		nodeIdsByTile_.clear();
+		for (const auto& pair : nodeViewCache_) {
+			const NodeView* node = pair.second;
+			if (!node || !(node->state_ & NodeStateFlag_Visible)) continue;
+
+			int x0, y0, x1, y1;
+			TileRangeForRect(node->area_node_.Min, node->area_node_.Max, x0, y0, x1, y1);
+			for (int ty = y0; ty <= y1; ++ty)
+				for (int tx = x0; tx <= x1; ++tx)
+					nodeIdsByTile_[std::make_pair(tx, ty)].push_back(pair.first);
+		}
+	}
+
+	void GraphView::BuildEdgeBuckets()
+	{
+		edgeIdxByTile_.clear();
+		bucketOverrideNodeIds_.clear();  // a full rebuild buckets current positions, absorbing overrides
+		bucketOverrideEdgeIdxs_.clear();
+
+		for (int i = 0; i < (int)edgeCache_.size(); ++i) {
+			const CachedEdge& e = edgeCache_[i];
+			if (e.conn.numPoints < 2) continue;
+
+			int x0, y0, x1, y1;
+			TileRangeForRect(e.bbMin, e.bbMax, x0, y0, x1, y1);
+			for (int ty = y0; ty <= y1; ++ty)
+				for (int tx = x0; tx <= x1; ++tx)
+					edgeIdxByTile_[std::make_pair(tx, ty)].push_back(i);
+		}
+	}
+
+	void GraphView::MarkBucketOverride(const std::vector<int>& movedNodeIds)
+	{
+		for (int nodeId : movedNodeIds) {
+			bucketOverrideNodeIds_.insert(nodeId);
+			auto it = edgeIndexByNode_.find(nodeId);
+			if (it == edgeIndexByNode_.end()) continue;
+			for (int idx : it->second) bucketOverrideEdgeIdxs_.insert(idx);
+		}
+	}
+
 	////////////////////////////////////////////////////////////////////////////////
 	// High-level rendering methods
 	////////////////////////////////////////////////////////////////////////////////
@@ -697,38 +777,12 @@ namespace ImGui
 	scale_ = 1.0f;
 	culling_rect_ = tile->worldBounds;
 
-	// Active-node list is the same for every tile in a bake pass; rebuild only when the set changed.
-	if (!activeNodesCacheValid_) {
-		activeNodesCache_ = layoutEngine->GetActiveNodes(*dataModel);
-		activeNodesCacheValid_ = true;
-	}
-	const std::vector<const GraphData::Node*>& activeNodes = activeNodesCache_;
-	bool tile_culling = (culling_rect_.GetWidth() > 0.0f && culling_rect_.GetHeight() > 0.0f);
-
-	// Populate the node-view cache for nodes in this tile. Cull with the cheap layout bounds first so
-	// off-tile nodes skip the more expensive GetNodeView (which does map lookups and builds the view
-	// on first touch).
-	for (const GraphData::Node* dataNode : activeNodes) {
-		if (tile_culling && !culling_rect_.Overlaps(layoutEngine->GetNodeBounds(dataNode->id)))
-			continue;
-		GetNodeView(*dataNode, layoutEngine->GetNodePosition(dataNode->id));  // Populates nodeViewCache_
-	}
+	// Sync every active node's view once per bake, not once per tile.
+	if (!nodeViewsSynced_)
+		SyncNodeViews();
 
 	// Expanded parent nodes whose subgraph boundary may fall in this tile.
 	std::vector<int> expandedParentIds(layoutEngine->expandedNodes_.begin(), layoutEngine->expandedNodes_.end());
-
-	// The subgraph boundary box is computed from all of an expanded parent's child views, but the culled
-	// loop above only synced children that overlap this tile. Sync every expanded parent's children so
-	// the boundary box is correct even when some children fall outside the tile.
-	for (int parentId : expandedParentIds) {
-		const GraphData::Node* parent = dataModel->GetNode(parentId);
-		if (!parent) continue;
-		for (int childId : parent->childNodeIds) {
-			const GraphData::Node* child = dataModel->GetNode(childId);
-			if (child && layoutEngine->HasNodePosition(childId))
-				GetNodeView(*child, layoutEngine->GetNodePosition(childId));
-		}
-	}
 
 	// Choose rendering path: GPU or CPU
 	if (useGPURendering_ && gpuRenderer_ && gpuRenderer_->IsSupported()) {
@@ -754,17 +808,35 @@ namespace ImGui
 			edgeCacheValid_ = true;
 		}
 
+		// Bucket nodes and edges by tile so each tile iterates only its own candidates.
+		if (!spatialBucketsValid_) {
+			BuildNodeBuckets();
+			BuildEdgeBuckets();
+			spatialBucketsValid_ = true;
+		}
+
+		// This tile's bucket keys. Buckets are tile-granular while culling_rect_ may be a sub-rect, so
+		// the exact bbox test below is still required - it just runs on a handful of candidates now.
+		static const std::vector<int> kNoIds;
+		const int tileX = (int)(tile->worldBounds.Min.x / (float)TileCache::TILE_SIZE);
+		const int tileY = (int)(tile->worldBounds.Min.y / (float)TileCache::TILE_SIZE);
+		const auto tileKey = std::make_pair(tileX, tileY);
+		auto nbIt = nodeIdsByTile_.find(tileKey);
+		const std::vector<int>& tileNodeIds = (nbIt != nodeIdsByTile_.end()) ? nbIt->second : kNoIds;
+		auto ebIt = edgeIdxByTile_.find(tileKey);
+		const std::vector<int>& tileEdgeIdxs = (ebIt != edgeIdxByTile_.end()) ? ebIt->second : kNoIds;
+
 		// Collect the edges + endpoint circles that overlap this tile.
-		std::vector<GPUConnectionData> gpuConnections;
 		std::vector<GPUCircleData> gpuCircles;
-		gpuConnections.reserve(edgeCache_.size());
-		gpuCircles.reserve(edgeCache_.size() * 2);
+		std::vector<GPUConnectionData>& gpuConnections = tileConnScratch_;
+		gpuConnections.clear();  // keeps the capacity earlier tiles grew
+		gpuCircles.reserve(tileEdgeIdxs.size() * 2);
 		const float dotRadius = (ImGuiNodesConnectorDotDiameter * 0.5f) * 19.0f;
 
-		for (const CachedEdge& e : edgeCache_) {
-			if (e.conn.numPoints < 2) continue;
+		auto addEdge = [&](const CachedEdge& e) {
+			if (e.conn.numPoints < 2) return;
 			if (use_culling && !culling_rect_.Overlaps(ImRect(e.bbMin, e.bbMax)))
-				continue;
+				return;
 
 			gpuConnections.push_back(e.conn);
 
@@ -779,7 +851,15 @@ namespace ImGui
 			endCircle.radius = dotRadius;
 			endCircle.color = e.conn.color;
 			gpuCircles.push_back(endCircle);
+		};
+
+		for (int idx : tileEdgeIdxs) {
+			if (bucketOverrideEdgeIdxs_.count(idx)) continue;  // drawn by the override pass below
+			addEdge(edgeCache_[idx]);
 		}
+		// Dragged edges: bucketed under a stale tile, so test them against every tile.
+		for (int idx : bucketOverrideEdgeIdxs_)
+			addEdge(edgeCache_[idx]);
 
 		// Render edges (GPU builds everything!)
 		if (!gpuConnections.empty()) {
@@ -789,12 +869,22 @@ namespace ImGui
 
 		// Convert nodes to GPU format
 		std::vector<GPUNodeData> gpuNodes;
-		gpuNodes.reserve(nodeViewCache_.size());
+		gpuNodes.reserve(tileNodeIds.size() + bucketOverrideNodeIds_.size());
+
+		// This tile's bucketed nodes, plus dragged nodes (bucketed under a stale tile).
+		std::vector<int> nodeDrawIds;
+		nodeDrawIds.reserve(tileNodeIds.size() + bucketOverrideNodeIds_.size());
+		for (int id : tileNodeIds)
+			if (!bucketOverrideNodeIds_.count(id)) nodeDrawIds.push_back(id);
+		for (int id : bucketOverrideNodeIds_)
+			nodeDrawIds.push_back(id);
 
 		// use_culling already defined above for edge culling
 
-		for (const auto& pair : nodeViewCache_) {
-			const NodeView* node = pair.second;
+		for (int nodeId : nodeDrawIds) {
+			auto nvIt = nodeViewCache_.find(nodeId);
+			if (nvIt == nodeViewCache_.end() || !nvIt->second) continue;
+			const NodeView* node = nvIt->second;
 
 			// Skip invisible or culled nodes
 			if (!(node->state_ & NodeStateFlag_Visible))
@@ -835,7 +925,7 @@ namespace ImGui
 		// Render text using SDF atlas (if ready)
 		if (gpuRenderer_->IsSDFReady()) {
 			std::vector<GPUCharData> gpuChars;
-			gpuChars.reserve(nodeViewCache_.size() * 50);  // Rough estimate: 50 chars per node (title + inputs + outputs)
+			gpuChars.reserve(nodeDrawIds.size() * 50);  // Rough estimate: 50 chars per node (title + inputs + outputs)
 
 			
 			const float FONT_SCALE = 18.0f / 32.0f; //32 is the original SDF glyph font size from the .png
@@ -886,9 +976,11 @@ namespace ImGui
 				}
 			};
 
-			for (const auto& pair : nodeViewCache_) {
-				const NodeView* node = pair.second;
-				const GraphData::Node* dataNode = dataModel->GetNode(pair.first);
+			for (int nodeId : nodeDrawIds) {
+				auto nvIt = nodeViewCache_.find(nodeId);
+				if (nvIt == nodeViewCache_.end() || !nvIt->second) continue;
+				const NodeView* node = nvIt->second;
+				const GraphData::Node* dataNode = dataModel->GetNode(nodeId);
 				if (!dataNode) continue;
 
 				// Skip invisible or culled nodes
@@ -915,7 +1007,7 @@ namespace ImGui
 				AddTextChars(titleText, titlePos, textColor);
 
 				// 2. Render "+" symbol for expandable (collapsed) nodes
-				if (!dataNode->childNodeIds.empty() && layoutEngine && !layoutEngine->IsExpanded(pair.first)) {
+				if (!dataNode->childNodeIds.empty() && layoutEngine && !layoutEngine->IsExpanded(nodeId)) {
 					// Position: right side of title bar, slightly inset
 					float plusSymbolX = node->area_node_.Max.x - 20.0f;  // 20px from right edge
 					float plusSymbolY = node->area_node_.Min.y + 4.0f;   // Same Y as title
