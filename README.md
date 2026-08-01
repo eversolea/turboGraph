@@ -107,6 +107,9 @@ Start here to see it working at scale — this auto-sizes the graph to your mach
 
 ## Quick start: hooking up your own data
 
+<img width="1045" height="739" alt="image" src="https://github.com/user-attachments/assets/bbd88ed9-4d39-438f-9472-08119d7b116c" />
+
+
 Your graph lives in `GraphData::DataModel` (`DataModel.h`) — pure structure, no positions and no rendering
 state. You build a model, hand it to a layout engine, and point the view at both. Positions are computed
 for you.
@@ -187,8 +190,7 @@ tileCache.MarkDirty(changed);
 nodesDirty = true;
 ```
 
-Call `layout->ToggleExpand(nodeId)` (or `ExpandNode` / `CollapseNode`) to drive hierarchy changes; the
-physics simulation animates the transition. `MarkAllDirty()` re-bakes everything, which is expensive on a
+Call `layout->ToggleExpand(nodeId)` (or `ExpandNode` / `CollapseNode`) to drive hierarchy changes. `MarkAllDirty()` re-bakes everything, which is expensive on a
 large graph — prefer a region.
 
 ---
