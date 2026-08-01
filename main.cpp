@@ -1365,6 +1365,10 @@ int main(int argc, char** argv)
                     ImGui::NodeView* clickedNode = graphView.GetNodeAt(mouseWorld);
 
                     if (clickedNode) {
+                        // Starting a node interaction ends any armed subgraph drag, so a missed
+                        // release can't leave one live underneath this click.
+                        draggedSubgraphId = -1;
+
                         // Check if this is an expandable node and Shift is pressed
                         if (clickedNode->isExpandable && ImGui::GetIO().KeyShift && !useGPURendering) {
                             // CPU rendering: no physics sim. Expand and relayout immediately, then re-bake.
@@ -1517,10 +1521,14 @@ int main(int argc, char** argv)
                     } else {
                         // No node under cursor. If it's inside a subgraph boundary's empty area,
                         // arm a whole-subgraph drag; otherwise clear selection.
+                        //
+                        // Assigned unconditionally (-1 when the click hits no boundary): leaving a stale
+                        // id here meant every later click anywhere in the world kept dragging the
+                        // previously dragged subgraph, since the release handler that clears it is
+                        // reached only while the canvas is hovered.
                         int boundaryId = graphView.GetExpandedSubgraphAt(mouseWorld);
-                        if (boundaryId != -1) {
-                            draggedSubgraphId = boundaryId;  // topmost boundary (z-order aware)
-                        } else {
+                        draggedSubgraphId = boundaryId;  // topmost boundary (z-order aware), or -1
+                        if (boundaryId == -1) {
                             graphView.ClearSelection();
                         }
                         needsRender = true;
@@ -1528,12 +1536,8 @@ int main(int argc, char** argv)
                 }
             }
 
-            // Release ends any subgraph drag.
-            if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
-                draggedSubgraphId = -1;
-            }
-
             // Drag the whole subgraph (left-drag started on its boundary's empty area).
+            // (Release is handled outside the hover block - see below.)
             if (draggedSubgraphId != -1 && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
                 // World-space cursor motion (see dragPrevMouseWorld), not per-frame io.MouseDelta.
                 ImVec2 mouseDelta = dragWorldDelta;
@@ -1630,6 +1634,13 @@ int main(int argc, char** argv)
             // Cursor left the canvas - drop the reference so re-entering doesn't apply the offscreen
             // travel as one jump.
             dragPrevMouseWorldValid = false;
+        }
+
+        // Release ends any subgraph drag. Deliberately OUTSIDE the IsItemHovered() block above: a
+        // release off-canvas (past the canvas edge, over another window, or outside the app) must
+        // still clear this, or the drag stays armed and the next click drags the old subgraph.
+        if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) {
+            draggedSubgraphId = -1;
         }
 
         // Reset needsRender flag after this frame (unless still interacting)
