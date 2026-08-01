@@ -148,6 +148,8 @@ float GetEffectiveCommit_GB() {
 }
 
 float TilePhysicalCostGB();  // defined with the tile budget model below
+float TileVRAMCreditGB();    // ditto - tile bytes the card absorbs, applied once to the whole set
+
 
 //Memory Enforcer
 // Returns true if memory is within safe limits, false if critically high
@@ -217,6 +219,37 @@ bool EnforceMemoryLimits(TileCache& tileCache, float totalSystemRAM_GB, float sa
                 totalSystemRAM_GB, usedSystemRAM_GB, ourProcessGB);
             printf("    Holding %d cached tiles; will resume if memory frees up\n", currentAllocated);
             TileCache::MAX_CACHED_TILES = currentAllocated;
+            // Don't let the recovery path below hand this budget straight back on the next 0.5s tick.
+            // The ceiling was computed at startup from a prediction; pressure is a measurement, and the
+            // measurement wins.
+            TileCache::TILE_BUDGET_CEILING = currentAllocated;
+        }
+
+        // LAST RESORT: actually shed tiles. Freezing allocation above is not sufficient on its own,
+        // because past this point our working set keeps climbing WITHOUT us allocating anything. Tile
+        // textures live partly in VRAM, and as the set outgrows the card the driver progressively spills
+        // already-allocated tiles back into system memory - measured on a 9.4 GB card: 66 tiles (8.25 GB
+        // of tile bytes) sat at a 1.01 GB working set with everything resident on the GPU, while 200 tiles
+        // (25.0 GB) sat at 19.22 GB. Nothing new was allocated between those points in the tile count that
+        // the pause could have stopped; the RAM arrived on its own. That is why the warning fires and free
+        // RAM keeps falling anyway, and it is the mechanism behind the silent process death.
+        //
+        // So below a hard floor - genuinely about to be killed, not merely inside the margin - give tiles
+        // back. This is the only lever that returns memory, and the trade is no longer close: a few tiles
+        // going blank (they re-bake when memory allows) beats the process disappearing.
+        const float kCriticalRAM_GB = safetyMarginGB * 0.5f;
+        const int   kMinTilesToKeep = 4;   // enough to keep something on screen while we recover
+        if (freeSystemRAM_GB < kCriticalRAM_GB && currentAllocated > kMinTilesToKeep) {
+            // Shed the shortfall in tiles, plus one so we land clear of the floor rather than on it.
+            int shed = (int)((kCriticalRAM_GB - freeSystemRAM_GB) / TilePhysicalCostGB()) + 1;
+            int target = currentAllocated - shed;
+            if (target < kMinTilesToKeep) target = kMinTilesToKeep;
+            printf("*** CRITICAL: %.1f GB free RAM is below the %.1f GB hard floor"
+                   " - shedding %d of %d tiles to stay alive ***\n",
+                   freeSystemRAM_GB, kCriticalRAM_GB, currentAllocated - target, currentAllocated);
+            TileCache::MAX_CACHED_TILES = target;
+            TileCache::TILE_BUDGET_CEILING = target;
+            tileCache.EvictLRU(true);  // may free VISIBLE tiles - see EvictLRU; nothing else is left here
         }
 
         return false;  // Memory pressure detected - callers must not allocate
@@ -235,11 +268,20 @@ bool EnforceMemoryLimits(TileCache& tileCache, float totalSystemRAM_GB, float sa
         // Step up by the headroom actually available, so recovery tracks real memory rather than a guess.
         // Gated on BOTH resources at their own per-tile cost and their own floor - commit uses
         // commitFloorGB, not the RAM safety margin, for the reasons given at the pressure check above.
+        //
+        // No VRAM credit is added here, unlike TileBudgetForMemory(): freeSystemRAM_GB is a LIVE reading,
+        // so whatever the card is already absorbing for the current tiles is priced into it. Crediting it
+        // again would count it twice and hand back the overshoot this model exists to prevent.
         int affordableRAM = (int)((freeSystemRAM_GB - safetyMarginGB - kRecoveryHysteresisGB)
                                   / TilePhysicalCostGB());
         int affordableCommit = (int)((availCommit_GB - commitFloorGB - kRecoveryHysteresisGB)
                                      / TileCache::TileSizeGB());
         int affordable = affordableRAM < affordableCommit ? affordableRAM : affordableCommit;
+        // Ramp rather than jumping the whole headroom: each new tile's real cost only shows up in
+        // freeSystemRAM_GB after the driver commits it, so a single large step can allocate straight
+        // through the margin before the next check (0.5s later) can see it.
+        const int kMaxRecoveryStep = 4;
+        if (affordable > kMaxRecoveryStep) affordable = kMaxRecoveryStep;
         if (affordable > 0) {
             int raised = TileCache::MAX_CACHED_TILES + affordable;
             TileCache::MAX_CACHED_TILES = raised > TileCache::TILE_BUDGET_CEILING
@@ -285,28 +327,79 @@ float GetGPU_VRAM_GB() {
     return 4.0f;
 }
 
-// Fraction of a tile's bytes that actually lands in PHYSICAL RAM.
+// Tile bytes the GPU holds resident, and which therefore do NOT land in our working set.
 //
 // A tile reserves TILE_SIZE^2 * 2 bytes, but that is its COMMIT cost, not its physical cost. Tiles are
 // GL textures: part of the set is resident in VRAM at any moment, and the driver's system-memory copy of
-// that part is not charged to our working set. Measured on a 31.7 GB / 9.2 GB-VRAM machine baking a
-// 128-tile layout (16.0 GB of tile bytes): free RAM fell 21.5 -> 10.0 GB, i.e. 11.5 GB physical for
-// 16.0 GB of bytes = 0.72. Rounded UP to 0.75 to stay pessimistic.
+// that part is not charged to us. Measured on a 31.7 GB / 9.2 GB-VRAM machine baking a 128-tile layout
+// (16.0 GB of tile bytes): free RAM fell 21.5 -> 10.0 GB, i.e. 11.5 GB physical for 16.0 GB of bytes -
+// so ~4.5 GB of the set was living on the card.
 //
-// This is the correction for the budget being far too conservative. Charging every tile its FULL bytes
-// against free physical RAM (the previous model) over-charges by whatever the GPU holds, so allocation
-// stopped with ~8 GB of RAM still free and the auto-sized node count came out well below what the
-// machine can render. Note the safety margin could NOT have fixed that: even at margin 0 the old model
-// yields 172 tiles = 21.5 GB of bytes = ~15.5 GB physical, still leaving ~6 GB unused. The error was in
-// the per-tile cost (~1.4x too high), not in the margin.
+// An ABSOLUTE CAP, not a fraction of each tile. This is the correction for the budget creeping up on the
+// RAM ceiling: the card holds what it holds no matter how many tiles exist, so once the set exceeds VRAM
+// every FURTHER tile costs its full bytes in RAM. Charging a flat 0.75 of every tile instead made the
+// model's error grow with tile count - calibrated at 128 tiles it broke even near 144, then under-charged
+// by ~1.5 GB at 191, which swallowed half the safety margin and left free RAM within ~2 GB of the cliff.
+// Subtracting a lump credit keeps the low-count generosity (where the card really does hold most of the
+// set) while charging the marginal tile honestly at the high end, where the overshoot was.
 //
-// A fraction rather than a lump VRAM credit: the RAM/VRAM split scales with tile count, so this stays
-// correct on cards whose VRAM is larger or smaller than any one layout's tile bytes.
-static const float kTileResidentFraction = 0.75f;
+// Half of VRAM: the driver also needs the card for the framebuffer, the node/edge/text vertex buffers and
+// the SPH SSBOs, so the whole of it is never available to tiles. Conservative on purpose - under-crediting
+// costs a few tiles, over-crediting walks back into the RAM ceiling.
+float TileVRAMCreditGB() {
+    float credit = GetGPU_VRAM_GB() * 0.5f;
+    return credit > 0.0f ? credit : 0.0f;
+}
 
-// Physical-RAM cost of one allocated tile, as opposed to TileSizeGB() which is its commit cost.
+// Physical-RAM cost of one allocated tile at the margin, as opposed to TileSizeGB() which is its commit
+// cost. Full bytes: the VRAM credit is applied once to the whole set (see TileVRAMCreditGB), not per tile,
+// so the next tile allocated past saturation costs all of itself in RAM.
 float TilePhysicalCostGB() {
-    return TileCache::TileSizeGB() * kTileResidentFraction;
+    return TileCache::TileSizeGB();
+}
+
+// Heap cost of the NON-TILE structures: the data model, the layout maps, the node view cache, the edge
+// render cache and the spatial buckets. These are not tiles, but they are charged to the same physical RAM
+// and the same commit, and until now the budget model ignored them entirely - which is precisely why free
+// RAM ended up 2 GB from the ceiling (and sometimes past it) even with the tile count correctly capped.
+// At 650k nodes they are 2.4 GB, i.e. most of a 3.2 GB safety margin, spent before a single tile is priced.
+//
+// Two coefficients, because the cost genuinely has both terms and the ratio between them is not fixed:
+//   per node - data model 730 B, node view cache 1419 B (NodeView + its per-port allocations),
+//              layout maps 97 B, node buckets 29 B.
+//   per edge - edge render cache 341 B, dominated by GPUConnectionData's fixed 32-point control array
+//              (288 B) plus the route bbox, resolved ids and the edgeIndexByNode_ entry.
+//
+// Measured, not derived: instrumented working-set deltas around each build stage on this machine.
+// The model was fitted at 650k nodes / 3.25M edges (2.410 GB) and checked at 200k / 1.0M (predicts
+// 0.741 GB, measured 0.742) - so it holds across a 3x range and across a changing edge ratio.
+//
+// Split into what's built EAGERLY (data model + layout, during setup) and what's built LAZILY (node view
+// cache, edge render cache, buckets - all inside the first bake). The split matters because the two
+// budget call sites sit on opposite sides of it: the auto-sizer runs before the model exists and must
+// reserve the whole cost, while CheckTileSafety runs after the layout, where the eager part is already
+// visible in the live free-RAM reading and charging it again would understate the budget by ~0.5 GB.
+// Edges per node in the synthetic grid dataset (DataModel::CreateNodesGrid connects each node to the
+// previous one with 5 edges). The auto-sizer needs the edge count before the model exists, so it can't
+// read it back - keep this in step with CreateNodesGrid or the reserved heap will be wrong.
+const int kGridEdgesPerNode = 5;
+
+const float kGraphHeapEagerBytesPerNode = 827.0f;    // data model 730 + layout maps 97
+const float kGraphHeapLazyBytesPerNode  = 1448.0f;   // node view cache 1419 + node buckets 29
+const float kGraphHeapLazyBytesPerEdge  = 341.0f;    // edge render cache (GPUConnectionData 288 + bbox/ids/index)
+
+// Heap still to be allocated once the layout exists: the caches the first bake builds.
+float GraphHeapLazyGB(long long nodes, long long edges) {
+    if (nodes <= 0) return 0.0f;
+    double bytes = (double)nodes * kGraphHeapLazyBytesPerNode + (double)edges * kGraphHeapLazyBytesPerEdge;
+    return (float)(bytes / 1073741824.0);
+}
+
+// Total heap the graph will occupy, for callers deciding a node count before anything is allocated.
+float GraphHeapTotalGB(long long nodes, long long edges) {
+    if (nodes <= 0) return 0.0f;
+    return GraphHeapLazyGB(nodes, edges)
+         + (float)((double)nodes * kGraphHeapEagerBytesPerNode / 1073741824.0);
 }
 
 // How many tiles fit in memory. Tile cost is content-independent (an RGB565 tile reserves
@@ -324,18 +417,23 @@ float TilePhysicalCostGB() {
 //
 // VRAM is neither added nor used as a cap: 207 allocated tiles (25.9 GB of tile bytes) coexisted on a
 // 10 GB card, so the driver pages tiles between VRAM and system memory and VRAM is NOT a tile ceiling.
-// Its effect on the budget is already captured by kTileResidentFraction.
-int TileBudgetForMemory(float safetyMarginGB) {
-    float usableRAM = (GetSystemRAM_GB() - GetUsedPhysicalRAM_GB()) - safetyMarginGB;
+// Its effect on the budget is a one-time credit against the set's bytes - see TileVRAMCreditGB().
+// graphHeapGB: the non-tile heap the graph will occupy (see GraphHeapCostGB). Reserved off the top of BOTH
+// limits before any tile is priced. Callers that don't know the graph size yet pass 0, but the auto-sizing
+// path must pass it - a 650k-node graph's 2.4 GB is ~19 tiles' worth of budget handed out twice otherwise.
+int TileBudgetForMemory(float safetyMarginGB, float graphHeapGB = 0.0f) {
+    float usableRAM = (GetSystemRAM_GB() - GetUsedPhysicalRAM_GB()) - safetyMarginGB - graphHeapGB;
     if (usableRAM < 0.0f) usableRAM = 0.0f;
-    int byPhysical = (int)(usableRAM / TilePhysicalCostGB());
+    // Solve N * TileSizeGB() - vramCredit <= usableRAM for N: the whole set costs its bytes minus what
+    // the card absorbs, so the credit is added ONCE here rather than discounted from every tile.
+    int byPhysical = (int)((usableRAM + TileVRAMCreditGB()) / TilePhysicalCostGB());
 
     // Commit, counting pagefile growth room - see GetEffectiveCommit_GB() for why the instantaneous
     // reading must not be used here. No safety margin is subtracted: the margin exists to keep the OS off
     // the RAM cliff, and commit has no equivalent cliff (running short makes Windows grow the pagefile,
     // not kill the process). kDiskReserveGB already holds back the disk this would grow into, so taking
     // the RAM margin out again here would double-charge and is what pinned the cap below the old budget.
-    float usableCommit = GetEffectiveCommit_GB();
+    float usableCommit = GetEffectiveCommit_GB() - graphHeapGB;
     if (usableCommit < 0.0f) usableCommit = 0.0f;
     int byCommit = (int)(usableCommit / TileCache::TileSizeGB());
 
@@ -356,17 +454,16 @@ int GridTileCount(const LayoutEngine& layout, int nodes) {
 // becomes 17 x 9 = 153 tiles, ~10% over what an area-only budget allows. Start from the area estimate
 // (always an over-estimate) and shrink until the real tile grid fits; world size is monotonic in N.
 //
-// Targets slightly under the budget: the budget is measured BEFORE the data model, layout maps and node
-// view cache exist, and those allocate ~0.5 GB (about 4 tiles) at 400k nodes - enough to push a layout
-// sized to the full budget just over it and into the overflow warning. The headroom is a fraction rather
-// than a fixed tile count because that graph-data cost scales with node count.
-int AutoGridNodeCount(const LayoutEngine& layout, int tileBudget) {
+// Charges the graph's own heap against the budget, which makes this a FIXED POINT rather than a division:
+// more nodes means more non-tile heap (GraphHeapCostGB), which leaves fewer tiles, which allows fewer
+// nodes. So it iterates to convergence instead of dividing once.
+//
+// This replaced a flat `tileBudget * 0.95` headroom. A fraction of the TILE budget is the wrong shape for
+// this cost twice over: the real cost scales with the node count (which is the thing being solved for, not
+// the tile count), and 5% understated it badly at the top end - at 650k nodes the structures are 2.4 GB
+// against a 25 GB tile budget, so ~10%, and the missing 5% is what ate half the safety margin.
+int AutoGridNodeCount(const LayoutEngine& layout, float safetyMarginGB, int edgesPerNode) {
     const long long kMinNodes = 10000, kMaxNodes = 2000000;
-    if (tileBudget <= 0) return (int)kMinNodes;
-
-    const float kGraphDataHeadroom = 0.95f;   // leave 5% of the pool for the graph's own allocations
-    tileBudget = (int)(tileBudget * kGraphDataHeadroom);
-    if (tileBudget <= 0) return (int)kMinNodes;
 
     // Area-based starting point: nodes = tiles * (tileArea / cellArea). Cell pitch is the growth from a
     // 1x1 grid to a 2x2 one, which cancels the fixed padding on both axes.
@@ -374,14 +471,30 @@ int AutoGridNodeCount(const LayoutEngine& layout, int tileBudget) {
     ImVec2 four = layout.GridWorldSizeForNodeCount(4);
     double cellArea = (double)(four.x - one.x) * (double)(four.y - one.y);
     if (cellArea <= 0.0) return (int)kMinNodes;
-
     double tileArea = (double)TileCache::TILE_SIZE * (double)TileCache::TILE_SIZE;
-    long long nodes = (long long)(tileBudget * (tileArea / cellArea));
-    if (nodes > kMaxNodes) nodes = kMaxNodes;
 
-    // Shrink until the integral tile grid fits (typically 1-2 passes; step scales with N).
-    while (nodes > kMinNodes && GridTileCount(layout, (int)nodes) > tileBudget)
-        nodes -= (nodes / 32 > 0 ? nodes / 32 : 1);
+    long long nodes = 0;
+    // Converges in 2-3 passes: each pass prices the previous pass's node count and re-solves. Capped so a
+    // pathological oscillation can't spin here. Monotone decreasing in practice (a bigger N only ever
+    // reserves more heap), so the last value is the safe one.
+    const int kMaxPasses = 8;
+    for (int pass = 0; pass < kMaxPasses; ++pass) {
+        // Total, not lazy: nothing is allocated yet at this point, so the whole cost is still ahead of us.
+        int budget = TileBudgetForMemory(safetyMarginGB,
+                                         GraphHeapTotalGB(nodes, nodes * (long long)edgesPerNode));
+        if (budget <= 0) return (int)kMinNodes;
+
+        long long next = (long long)(budget * (tileArea / cellArea));
+        if (next > kMaxNodes) next = kMaxNodes;
+        // Shrink until the integral tile grid fits (typically 1-2 passes; step scales with N).
+        while (next > kMinNodes && GridTileCount(layout, (int)next) > budget)
+            next -= (next / 32 > 0 ? next / 32 : 1);
+        if (next < kMinNodes) next = kMinNodes;
+
+        // Settled (within a rounding step of the last pass) - stop.
+        if (nodes != 0 && llabs(next - nodes) <= nodes / 64) { nodes = next; break; }
+        nodes = next;
+    }
 
     return (int)(nodes < kMinNodes ? kMinNodes : nodes);
 }
@@ -390,7 +503,10 @@ int AutoGridNodeCount(const LayoutEngine& layout, int tileBudget) {
 // Returns the max tiles that fit in RAM; the caller applies it to TileCache::MAX_CACHED_TILES.
 // Default margin here is only a fallback - both call sites pass the main loop's SAFETY_MARGIN_GB.
 // Keep the two in step so the startup prediction can't disagree with the runtime enforcement.
-int CheckTileSafety(int width, int height, const char* context = "layout", const float SAFETY_MARGIN_GB = 3.0f) {
+// graphHeapGB: the non-tile heap already spent on this graph, reserved before tiles are priced. Passing the
+// real value is what keeps the startup prediction equal to what the runtime will actually allow.
+int CheckTileSafety(int width, int height, const char* context = "layout", const float SAFETY_MARGIN_GB = 3.0f,
+                    float graphHeapGB = 0.0f) {
     static float systemRAM_GB = GetSystemRAM_GB();
     static float gpuVRAM_GB = GetGPU_VRAM_GB();
     static bool firstRun = true;
@@ -420,13 +536,13 @@ int CheckTileSafety(int width, int height, const char* context = "layout", const
     float totalSystemRAM_GB = GetSystemRAM_GB();
     float usedSystemRAM_GB = GetUsedPhysicalRAM_GB();
     float freeSystemRAM_GB = totalSystemRAM_GB - usedSystemRAM_GB;
-    float usableRAM_GB = freeSystemRAM_GB - SAFETY_MARGIN_GB;
-    float availCommit_GB = GetEffectiveCommit_GB();
+    float usableRAM_GB = freeSystemRAM_GB - SAFETY_MARGIN_GB - graphHeapGB;
+    float availCommit_GB = GetEffectiveCommit_GB() - graphHeapGB;
 
     // Delegate to the one budget model so this prediction cannot drift from what the runtime enforces.
     // A tile costs only part of its bytes in physical RAM but all of them in commit, and the budget is
     // the min of those two limits - see TileBudgetForMemory().
-    int estimatedMaxTiles = TileBudgetForMemory(SAFETY_MARGIN_GB);
+    int estimatedMaxTiles = TileBudgetForMemory(SAFETY_MARGIN_GB, graphHeapGB);
 
     printf("\n=== TILE SAFETY CHECK (%s) ===\n", context);
     printf("World size: %i × %i pixels\n", width, height);
@@ -437,12 +553,12 @@ int CheckTileSafety(int width, int height, const char* context = "layout", const
            " (%.1f GB free + pagefile growth room, less %.1f GB disk reserve)\n",
            usableRAM_GB, SAFETY_MARGIN_GB, availCommit_GB,
            GetAvailableCommit_GB(), kDiskReserveGB);
-    // Per-tile cost differs by resource: only part of a tile is resident in RAM, but all of it is
-    // charged to commit. Print both so it's clear which limit is binding.
-    printf("Per-tile cost: %.3f GB RAM (%.0f%% of %.3f GB resident; %.1f GB VRAM pages the rest)"
-           ", %.3f GB commit\n",
-           TilePhysicalCostGB(), kTileResidentFraction * 100.0f, TILE_SIZE_GB, gpuVRAM_GB, TILE_SIZE_GB);
-    int tilesByRAM = (int)(ImMax(usableRAM_GB, 0.0f) / TilePhysicalCostGB());
+    // A tile costs the same bytes in RAM and commit; what differs is that the RAM side gets a one-time
+    // credit for the part of the set the card absorbs. Print both so it's clear which limit is binding.
+    printf("Per-tile cost: %.3f GB RAM / %.3f GB commit, less a one-time %.1f GB VRAM credit"
+           " (half of %.1f GB detected)\n",
+           TilePhysicalCostGB(), TILE_SIZE_GB, TileVRAMCreditGB(), gpuVRAM_GB);
+    int tilesByRAM = (int)((ImMax(usableRAM_GB, 0.0f) + TileVRAMCreditGB()) / TilePhysicalCostGB());
     int tilesByCommit = (int)(ImMax(availCommit_GB, 0.0f) / TILE_SIZE_GB);
     printf("Estimated max tiles: ~%d tiles (RAM allows %d, commit allows %d - %s is binding)\n",
            estimatedMaxTiles, tilesByRAM, tilesByCommit,
@@ -541,6 +657,12 @@ static bool ParseArgs(int argc, char** argv, AppConfig& cfg) {
 
 int main(int argc, char** argv)
 {
+    // Unbuffer stdout so a redirected log survives an abnormal exit. Redirected output is block-buffered
+    // by default, which silently discarded the last 4 KB - i.e. exactly the memory warnings printed just
+    // before a low-memory death, the ones needed to diagnose it. _IONBF and not _IOLBF: MSVC's CRT
+    // treats line buffering as full buffering, so _IOLBF would change nothing.
+    setvbuf(stdout, nullptr, _IONBF, 0);
+
     // Always show the available options first, regardless of how the program is invoked.
     PrintUsage(argv[0]);
 
@@ -771,14 +893,18 @@ int main(int argc, char** argv)
             // Step 2: Create data model (from --data, and --nodes for the grid).
             dataModel = new GraphData::DataModel();
 
-            // For the grid with no explicit --nodes, size it to the tiles that fit VRAM + free RAM.
+            // For the grid with no explicit --nodes, size it to the tiles that fit VRAM + free RAM,
+            // net of the heap the graph's own structures will take (see GraphHeapTotalGB).
             if (useGrid && !cfg.gridNodeCountExplicit) {
-                int tileBudget = TileBudgetForMemory(SAFETY_MARGIN_GB);
-                cfg.gridNodeCount = AutoGridNodeCount(*layoutEngine, tileBudget);
+                cfg.gridNodeCount = AutoGridNodeCount(*layoutEngine, SAFETY_MARGIN_GB, kGridEdgesPerNode);
+                float graphHeap = GraphHeapTotalGB(cfg.gridNodeCount,
+                                                   (long long)cfg.gridNodeCount * kGridEdgesPerNode);
+                int tileBudget = TileBudgetForMemory(SAFETY_MARGIN_GB, graphHeap);
                 printf("Default (auto-sized) node count: rendering %d nodes "
-                       "(%d tiles; limited by %.1f GB free RAM / %.1f GB free commit)\n",
+                       "(%d tiles; limited by %.1f GB free RAM / %.1f GB free commit, "
+                       "less %.2f GB reserved for the graph's own structures)\n",
                        cfg.gridNodeCount, tileBudget,
-                       GetSystemRAM_GB() - GetUsedPhysicalRAM_GB(), GetAvailableCommit_GB());
+                       GetSystemRAM_GB() - GetUsedPhysicalRAM_GB(), GetAvailableCommit_GB(), graphHeap);
             }
             switch (cfg.dataset) {
                 case AppConfig::Dataset::TestHierarchy:          dataModel->CreateTestHierarchy(); break;
@@ -834,8 +960,16 @@ int main(int argc, char** argv)
             width = (int)worldBounds.GetWidth();
             height = (int)worldBounds.GetHeight();
 
+            // Heap the first bake still has to allocate for THIS graph (node view + edge render caches +
+            // buckets). LAZY only: the data model and layout already exist by now, so their share is
+            // already reflected in the live free-RAM reading CheckTileSafety takes. Read from the built
+            // model rather than predicted, so it's exact for every dataset, not just the grid.
+            float pendingGraphHeapGB = GraphHeapLazyGB((long long)dataModel->GetNodes().size(),
+                                                       (long long)dataModel->GetConnections().size());
+
             // Saftey check: Warn if layout will exceed memory (non-blocking) - Actual enforcement happens at runtime in GetTile()
-            int estimatedMaxTiles = CheckTileSafety(width, height, "initial setup", SAFETY_MARGIN_GB);
+            int estimatedMaxTiles = CheckTileSafety(width, height, "initial setup", SAFETY_MARGIN_GB,
+                                                    pendingGraphHeapGB);
 
             // Apply the computed budget. This used to be dropped on the floor, leaving MAX_CACHED_TILES
             // at its hardcoded default of 100 tiles (~12.8 GB) regardless of how much RAM was free - so

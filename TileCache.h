@@ -59,8 +59,10 @@ public:
     std::vector<Tile*> GetVisibleTiles(ImVec2 cameraOffset, float cameraZoom,
                                         ImVec2 viewportSize, ImVec2 worldSize);
 
-    // Evict least recently used tiles if over memory limit
-    void EvictLRU();
+    // Evict least recently used tiles if over memory limit. evictVisible allows visible tiles to be freed
+    // as a last resort once no hidden ones remain - see the definition; only the critical-memory shed in
+    // EnforceMemoryLimits() passes true.
+    void EvictLRU(bool evictVisible = false);
 
     // Get total number of allocated tiles
     int GetAllocatedTileCount() const;
