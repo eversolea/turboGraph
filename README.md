@@ -7,6 +7,12 @@ TurboGraph is a GPU-accelerated Proof-Of-Concept node graph viewer built for AI 
  - Forked from Intel GVK as plans exist to integrate this library with Pipeline Explorer once ported to Vulkan. 
  - Originally ImGui node code based off of ChemistAion/nodes.cpp.
 
+Main differences from trunk branch:
+
+ - No Fluid-sim running during subgraph collapse/expand
+ - When subgraphs are expanded or collapsed, a whole graph re-layout is performed, including any nodes have that been moved by the user.
+ - Subgraphs can't be dragged (although nodes can still be dragged)
+
 ---
 ## How it works
 

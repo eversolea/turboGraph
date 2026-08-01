@@ -190,6 +190,11 @@ std::vector<Tile*> TileCache::GetVisibleTiles(ImVec2 cameraOffset, float cameraZ
 
             Tile* tile = &tiles_[key];
             tile->isVisible_ = true;  // Protect from eviction (if allocated)
+            // Stamp the access time here, not just in GetTile(): the render loop reaches tiles through
+            // this function and AllocateTile(), so GetTile() never runs and lastAccessTime stayed at its
+            // constructor 0.0 for every tile. EvictLRU() then compared equal timestamps and fell back to
+            // map order, evicting by tile coordinate instead of by age.
+            tile->lastAccessTime = ImGui::GetTime();
             visibleTiles.push_back(tile);
         }
     }
@@ -197,7 +202,12 @@ std::vector<Tile*> TileCache::GetVisibleTiles(ImVec2 cameraOffset, float cameraZ
     return visibleTiles;
 }
 
-void TileCache::EvictLRU() {
+// evictVisible: allow visible tiles to be freed once no hidden ones are left. Normally false - visible
+// tiles are the whole point of the cache. Set true ONLY by the critical-memory shed in
+// EnforceMemoryLimits(), where the alternative is the process being killed. Without it that shed is a
+// no-op in exactly the case that needs it: zoomed out far enough to see everything, EVERY allocated tile
+// is visible, so the protection below skips all of them and nothing is ever returned.
+void TileCache::EvictLRU(bool evictVisible) {
     // Count allocated tiles
     int allocatedCount = GetAllocatedTileCount();
     if (allocatedCount <= MAX_CACHED_TILES) return;
@@ -206,9 +216,11 @@ void TileCache::EvictLRU() {
     int tilesToEvict = allocatedCount - MAX_CACHED_TILES;
 
     for (int i = 0; i < tilesToEvict; ++i) {
-        // Find least recently used tile
+        // Two passes: always prefer non-visible tiles, and only fall back to visible ones when the
+        // caller has allowed it and there is nothing else left to give.
         auto lruIt = tiles_.end();
         float oldestTime = FLT_MAX;
+        bool evictingVisible = false;
 
         for (auto it = tiles_.begin(); it != tiles_.end(); ++it) {
             // Never evict visible tiles!
@@ -218,10 +230,23 @@ void TileCache::EvictLRU() {
             }
         }
 
+        if (lruIt == tiles_.end() && evictVisible) {
+            for (auto it = tiles_.begin(); it != tiles_.end(); ++it) {
+                if (it->second.isAllocated && it->second.lastAccessTime < oldestTime) {
+                    oldestTime = it->second.lastAccessTime;
+                    lruIt = it;
+                    evictingVisible = true;
+                }
+            }
+        }
+
         if (lruIt != tiles_.end()) {
-            printf("  Evicting tile (%d, %d) - LRU (last access: %.2f)\n",
-                   lruIt->first.first, lruIt->first.second, oldestTime);
+            printf("  Evicting tile (%d, %d) - LRU%s (last access: %.2f)\n",
+                   lruIt->first.first, lruIt->first.second,
+                   evictingVisible ? " [VISIBLE - critical memory]" : "", oldestTime);
+            // Leave it dirty so it re-bakes if memory recovers; FreeTile only drops the GL resources.
             FreeTile(&lruIt->second);
+            lruIt->second.isDirty = true;
         } else {
             break;  // No more tiles to evict
         }

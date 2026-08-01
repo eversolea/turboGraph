@@ -134,9 +134,28 @@ bool EnforceMemoryLimits(TileCache& tileCache, float totalSystemRAM_GB, float sa
             TileCache::MAX_CACHED_TILES = currentAllocated;
             printf("    Further memory pressure will trigger gradual eviction\n");
         }
-        // Note: If currentAllocated > MAX_CACHED_TILES, we do nothing. 
+        // Note: If currentAllocated > MAX_CACHED_TILES, we do nothing.
         //    EvictLRU should bring currentAllocated down to MAX_CACHED_TILES
 
+        // LAST RESORT: actually shed tiles. Freezing allocation above is not sufficient on its own,
+        // because past this point the working set keeps climbing WITHOUT us allocating anything - the
+        // driver progressively spills already-allocated tile textures out of VRAM into system memory.
+        // Measured on a 9.4 GB card: 66 tiles (8.25 GB of tile bytes) sat at a 1.01 GB working set, while
+        // 200 tiles (25.0 GB) sat at 19.22 GB. Shedding is the only lever that returns memory, and it must
+        // be allowed to take VISIBLE tiles - zoomed out far enough to see everything, every allocated tile
+        // is visible and the normal protection makes this a no-op in exactly the case that needs it.
+        const float kCriticalRAM_GB = safetyMarginGB * 0.5f;
+        const int   kMinTilesToKeep = 4;   // enough to keep something on screen while we recover
+        if (freeSystemRAM_GB < kCriticalRAM_GB && currentAllocated > kMinTilesToKeep) {
+            int shed = (int)((kCriticalRAM_GB - freeSystemRAM_GB) / TileCache::TileSizeGB()) + 1;
+            int target = currentAllocated - shed;
+            if (target < kMinTilesToKeep) target = kMinTilesToKeep;
+            printf("*** CRITICAL: %.1f GB free RAM is below the %.1f GB hard floor"
+                   " - shedding %d of %d tiles to stay alive ***\n",
+                   freeSystemRAM_GB, kCriticalRAM_GB, currentAllocated - target, currentAllocated);
+            TileCache::MAX_CACHED_TILES = target;
+            tileCache.EvictLRU(true);  // may free VISIBLE tiles - see EvictLRU; nothing else is left here
+        }
 
         return false;  // Memory pressure detected
     }
@@ -181,7 +200,13 @@ float GetGPU_VRAM_GB() {
 
 // Safety check: Warn if tile count will likely exceed available memory
 // Always returns success - actual enforcement happens at runtime in GetTile()
-int CheckTileSafety(int width, int height, const char* context = "layout", static const float SAFETY_MARGIN_GB = 2.0) {
+// graphHeapGB: the non-tile heap this graph occupies (data model, layout maps, node view cache, edge
+// render cache, spatial buckets). Reserved off the top before any tile is priced. It is charged to the
+// same physical RAM as the tiles but was ignored entirely, which is why free RAM could end up ~2 GB from
+// the ceiling with the tile count correctly capped. Measured ~1.4 KB/node plus ~341 B/edge, so at 600k
+// nodes / 3M edges it is ~2.2 GB - most of a 3 GB safety margin, spent before the first tile.
+int CheckTileSafety(int width, int height, const char* context = "layout", const float SAFETY_MARGIN_GB = 3.0f,
+                    float graphHeapGB = 0.0f) {
     static float systemRAM_GB = GetSystemRAM_GB();
     static float gpuVRAM_GB = GetGPU_VRAM_GB();
     static bool firstRun = true;
@@ -197,11 +222,13 @@ int CheckTileSafety(int width, int height, const char* context = "layout", stati
         printf("=============================\n\n");
     }
 
-    // Calculate tile memory: TILE_SIZE^2 pixels × 4 bytes (RGBA)
-    const float TILE_SIZE_GB = (TileCache::TILE_SIZE * TileCache::TILE_SIZE * 2.0f) / (1024.0f * 1024.0f * 1024.0f);  // 2 bytes/px (RGB565)
+    const float TILE_SIZE_GB = TileCache::TileSizeGB();
 
-    int tilesX = width / TileCache::TILE_SIZE;
-    int tilesY = height / TileCache::TILE_SIZE;
+    // Round UP per axis: the partial right column and bottom row are real tiles that must be allocated
+    // to display. Truncating dropped them from both the count and the memory estimate - a 155150x77650
+    // world reported 18x9=162 tiles when it actually needs 19x10=190.
+    int tilesX = TileCache::TilesToCover(width);
+    int tilesY = TileCache::TilesToCover(height);
     int totalTiles = tilesX * tilesY;
     float estimatedMem_GB = totalTiles * TILE_SIZE_GB;
 
@@ -209,22 +236,30 @@ int CheckTileSafety(int width, int height, const char* context = "layout", stati
     float totalSystemRAM_GB = GetSystemRAM_GB();
     float usedSystemRAM_GB = GetUsedPhysicalRAM_GB();
     float freeSystemRAM_GB = totalSystemRAM_GB - usedSystemRAM_GB;
-    float usableRAM_GB = freeSystemRAM_GB - SAFETY_MARGIN_GB;
+    float usableRAM_GB = freeSystemRAM_GB - SAFETY_MARGIN_GB - graphHeapGB;
+    if (usableRAM_GB < 0.0f) usableRAM_GB = 0.0f;
 
-    // Calculate approximate max tiles (VRAM fills first, then RAM)
-    int maxVRAMTiles = (int)(gpuVRAM_GB / TILE_SIZE_GB);
-    int maxRAMTiles = usableRAM_GB > 0 ? (int)(usableRAM_GB / TILE_SIZE_GB) : 0;
-    int estimatedMaxTiles = maxVRAMTiles + maxRAMTiles;
-     
+    // VRAM is a ONE-TIME CREDIT against the whole set's bytes, not a supply of extra tiles. The old
+    // maxVRAMTiles + maxRAMTiles double-counted: a tile resident on the card still has a system-memory
+    // copy the driver can spill back, and past VRAM saturation the working set climbs with nothing being
+    // allocated. Measured: 66 tiles (8.25 GB of tile bytes) sat at a 1.01 GB working set, but 200 tiles
+    // (25.0 GB) sat at 19.22 GB. So solve N * TILE_SIZE_GB - credit <= usableRAM for N.
+    // Half of VRAM, conservatively: the driver also needs the framebuffer and the node/edge/text vertex
+    // buffers, so the whole card is never available to tiles. Under-crediting costs a few tiles;
+    // over-crediting walks back into the RAM ceiling.
+    float vramCredit_GB = gpuVRAM_GB * 0.5f;
+    if (vramCredit_GB < 0.0f) vramCredit_GB = 0.0f;
+    int estimatedMaxTiles = (int)((usableRAM_GB + vramCredit_GB) / TILE_SIZE_GB);
+
     printf("\n=== TILE SAFETY CHECK (%s) ===\n", context);
     printf("World size: %i × %i pixels\n", width, height);
     printf("Tile grid: %i × %i = %d tiles (%.1f GB)\n", tilesX, tilesY, totalTiles, estimatedMem_GB);
     printf("System RAM: %.1f GB total, %.1f GB used, %.1f GB free\n",
            totalSystemRAM_GB, usedSystemRAM_GB, freeSystemRAM_GB);
-    printf("Usable for tiles: %.1f GB (free - %.1f GB safety margin)\n",
-           usableRAM_GB, SAFETY_MARGIN_GB);
-    printf("Estimated max tiles: ~%d tiles (%d VRAM + %d RAM)\n",
-           estimatedMaxTiles, maxVRAMTiles, maxRAMTiles);
+    printf("Usable for tiles: %.1f GB (free - %.1f GB safety margin - %.2f GB graph structures)\n",
+           usableRAM_GB, SAFETY_MARGIN_GB, graphHeapGB);
+    printf("Estimated max tiles: ~%d tiles (%.1f GB usable RAM + %.1f GB VRAM credit)\n",
+           estimatedMaxTiles, usableRAM_GB, vramCredit_GB);
 
     if (totalTiles > estimatedMaxTiles) {
         printf("\n*** WARNING: Tile rendering will not complete - will run out of memory ***\n");
@@ -337,6 +372,12 @@ static AppConfig g_config;
 
 int main(int argc, char** argv)
 {
+    // Unbuffer stdout so a redirected log survives an abnormal exit. Redirected output is block-buffered
+    // by default, which silently discarded the last 4 KB - i.e. exactly the memory warnings printed just
+    // before a low-memory death, the ones needed to diagnose it. _IONBF and not _IOLBF: MSVC's CRT treats
+    // line buffering as full buffering, so _IOLBF would change nothing.
+    setvbuf(stdout, nullptr, _IONBF, 0);
+
     if (!ParseArgs(argc, argv, g_config))
         return 0;
 
@@ -448,7 +489,9 @@ int main(int argc, char** argv)
     bool needsRender = true;  // Force initial render
     bool isInteracting = false;  // Track if user is actively interacting
     std::vector<float> extent;
-    static const float SAFETY_MARGIN_GB = 2.0f;
+    // 3 GB, not 2: the margin is what keeps Windows from killing the process outright (it does not fail
+    // the allocation first), and 2 GB proved too thin once the tile set reached this scale.
+    static const float SAFETY_MARGIN_GB = 3.0f;
 
     while (!done)
     {
@@ -564,8 +607,27 @@ int main(int argc, char** argv)
             width = (int)worldBounds.GetWidth();
             height = (int)worldBounds.GetHeight();
 
+            // Heap the graph's own structures occupy, reserved before tiles are priced. Read from the
+            // built model rather than predicted, so it's exact for every dataset and not just the grid.
+            // Coefficients measured by instrumented working-set deltas: ~1448 B/node for the node view
+            // cache plus spatial buckets, ~341 B/edge for the edge render cache (dominated by
+            // GPUConnectionData's fixed 32-point control array at 288 B).
+            float graphHeapGB = (float)(((double)dataModel->GetNodes().size() * 1448.0
+                                       + (double)dataModel->GetConnections().size() * 341.0) / 1073741824.0);
+
             // Saftey check: Warn if layout will exceed memory (non-blocking) - Actual enforcement happens at runtime in GetTile()
-            int estimatedMaxTiles = CheckTileSafety(width, height, "initial setup", SAFETY_MARGIN_GB);
+            int estimatedMaxTiles = CheckTileSafety(width, height, "initial setup", SAFETY_MARGIN_GB,
+                                                   graphHeapGB);
+
+            // Apply the computed budget. This used to be dropped on the floor, leaving MAX_CACHED_TILES at
+            // its hardcoded default of 100 tiles (~12.5 GB) regardless of how much RAM was free - so
+            // layouts needing more than 100 tiles silently stopped rendering with RAM to spare.
+            // EnforceMemoryLimits() can still lower this at runtime under real memory pressure.
+            if (estimatedMaxTiles > 0) {
+                TileCache::MAX_CACHED_TILES = estimatedMaxTiles;
+                printf("Tile cache limit: %d tiles (%.1f GB max)\n",
+                       TileCache::MAX_CACHED_TILES, TileCache::MAX_CACHED_TILES * TileCache::TileSizeGB());
+            }
 
             // Calculate memory budget for our process
             float totalSystemRAM_GB = GetSystemRAM_GB();
