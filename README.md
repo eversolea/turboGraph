@@ -1,12 +1,15 @@
 # turboGraph
 
-**AI Model Analyzers frontend** — a GPU-accelerated node graph viewer built for AI model architectures at
-extreme scale, with interactive pan, zoom, and fluid physics that animate subgraphs as they expand and
-collapse. Graph size is bounded only by available RAM rather than any fixed limit — tested at 500,000+
-nodes and 2.5 million edges on a 32 GB desktop, and it sizes itself automatically to whatever memory the
-machine has.
+TurboGraph is a GPU-accelerated Proof-Of-Concept node graph viewer built for AI model architectures at extreme scale, with interactive pan, zoom, and fluid physics that animate subgraphs as they expand and collapse. Graph size is bounded only by available RAM rather than any fixed limit — tested at 500,000+ nodes and 2.5 million edges on a 32 GB RAM, 10 GB VRAM desktop, and it sizes itself automatically to whatever memory the machine has.
 
-Built on Dear ImGui, SDL2 and OpenGL.
+ - Built on Dear ImGui, SDL2 and OpenGL.  
+ - Not tested on Linux
+ - Forked from Intel GVK as plans exist to integrate this library with Pipeline Explorer once ported to Vulkan. 
+ - Originally ImGui node code based off of ChemistAion/nodes.cpp.
+
+Demo: https://www.youtube.com/watch?v=rYEJ_euHGYw
+
+For a version without fluid-sim subgraph animations with less overall vibe coding, see the branch noSubgraphAnimation 
 
 ---
 
@@ -23,34 +26,15 @@ consequences matter:
 - **There is no maximum world size.** Nothing is ever allocated at world resolution, so the usual
   `GL_MAX_TEXTURE_SIZE` ceiling (typically 16384) doesn't apply.
 
-Tiles are allocated lazily (only where nodes exist), and evicted LRU when over budget — with currently
-visible tiles protected from eviction. Each tile stores RGB565 (2 bytes/pixel), so one tile costs 128 MB.
-
-Viewport culling is what makes this scale: each tile renders only the nodes overlapping its own bounds.
-Without it, every tile would walk all 500k nodes.
-
-### Memory budgeting
-
-The tile budget is computed from actual system memory at startup, then re-checked as it moves, so the
-same binary auto-sizes from a laptop to a workstation. It's the minimum of two independent limits:
-
-| Limit | Per-tile cost | Failure mode |
-|---|---|---|
-| **Physical RAM** | ~0.094 GB (~75% of a tile is resident; the rest lives in VRAM) | Windows kills the process — guarded by a safety margin |
-| **Commit** | 0.125 GB (charged in full on allocation, regardless of residency) | Pagefile grows; only a hard failure once the disk is full |
-
-RAM is normally the binding limit. Commit is budgeted as *available commit plus pagefile growth room*,
-because a system-managed pagefile expands on demand — treating its instantaneous value as a ceiling
-throttles the cache far below what the machine can actually render.
-
-If a layout needs more tiles than fit, it degrades gracefully: navigation still works and un-baked tiles
-simply don't display. It does not crash or thrash.
+Tiles are allocated lazily (only where nodes exist), and Least Recently Used tiles are evicted when over budget
+with currently visible tiles protected from eviction. 
+Each tile stores RGB565 (2 bytes/pixel), so one tile costs 128 MB.
 
 ### GPU rendering
 
-Nodes, edges, text (SDF), circles and particles each have their own draw pipeline, with compute shaders
+Nodes, edges, text (SDF), and port circles each have their own draw pipeline, with compute shaders
 building edge geometry. Text uses a pre-generated signed-distance-field atlas so labels stay crisp at any
-zoom. A CPU fallback path exists for machines without the required GL support.
+zoom. A CPU fallback path exists for machines without the required compute shader support.
 
 ### Fluid physics
 
@@ -58,12 +42,25 @@ Expand and collapse are animated by an SPH (smoothed-particle hydrodynamics) sim
 compute shaders: children flow outward from their parent, neighbors are displaced and spring back. The
 graph settles organically instead of snapping between layouts.
 
-### Event-driven frame loop
 
-The app idles at low frame rates and only spins up during interaction, so a large graph sitting on screen
-doesn't hold the GPU at 100%. Tiles re-bake only when something actually changes them.
+### Memory budgeting
+
+Available RAM is normally the binding limiter. So RAM usage is predicted, budgeted, and enforced to avoid getting too close to the RAM limits at any moment. The enforced ceiling is the minimum of Physical RAM and Commit (pagefile) limits.
+
+If a layout needs more tiles than fit, it degrades gracefully: navigation still works and un-baked tiles
+simply don't display. It does not crash or thrash.
 
 ---
+## Use Cases and Comparisons
+
+TurboGraph would be more efficient than other model graph visualizers when ran on a high VRAM/RAM machine  with:
+
+ - **Very large models** (ex. training graphs, 100k+ nodes) whose **hierarchy data is unrecoverable**/nonexistent
+ - Graphs with high edge density, or otherwise complex graphs
+
+Google's Model Explorer frontend is a great library that works as an excellent comparison. It redraws all geometry *every frame* using a geometric instancing optimization.
+
+TurboGraph is limited by memory (capacity, then bandwidth), whereas Model Explorer is limited by GPU compute. If benchmarked, as node/edge count increases then whichever resource is scarcer on a machine slows down first. If you add enough of both (memory + fast compute) they become indistinguishable.
 
 ## Building and running
 
@@ -104,10 +101,10 @@ cmake --build build --config Release
 | `--debug` | Verbose memory/profiling output |
 | `--help` | Show usage |
 
-Start here to see it working at scale — this auto-sizes the graph to your machine:
+Start here to see it working at scale — this auto-sizes the graph to your machine's avaliable RAM.
 
 ```bash
-./build/Release/turboGraph.exe --data grid --debug
+./build/Release/turboGraph.exe --data grid
 ```
 
 **Controls:** right-drag to pan, mouse wheel to zoom, left-drag to move nodes.
@@ -115,6 +112,8 @@ Start here to see it working at scale — this auto-sizes the graph to your mach
 ---
 
 ## Quick start: hooking up your own data
+
+<img width="1045" height="739" alt="image" src="https://github.com/user-attachments/assets/bbd88ed9-4d39-438f-9472-08119d7b116c" />
 
 Your graph lives in `GraphData::DataModel` (`DataModel.h`) — pure structure, no positions and no rendering
 state. You build a model, hand it to a layout engine, and point the view at both. Positions are computed
@@ -222,5 +221,3 @@ OpenGL use is concentrated in `GPURenderer.cpp` (draw pipelines and compute pass
 `PhysicsLayoutSimulation.cpp` (SPH compute + SSBOs), `TileCache.cpp` (FBO/texture allocation) and
 `main.cpp` (context, per-tile FBO binds, frame loop). `nodes.cpp`, `LayoutEngine` and `DataModel` contain
 no GL calls.
-
-See `CLAUDE.md` for architecture details, rendering-transform math, and known issues.
