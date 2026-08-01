@@ -280,7 +280,7 @@ cmake --build build --config Debug
 ### Running
 
 ```bash
-./build/Release/MyImGuiProject.exe
+./build/Release/turboGraph.exe
 ```
 
 ### CMakeLists.txt Notes

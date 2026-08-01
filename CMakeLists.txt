@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.10)
-project(MyImGuiProject)
+project(turboGraph)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -32,6 +32,15 @@ set(SOURCES
     BMFont.h
     ${IMGUI_SOURCES}
 )
+
+# The imgui submodule must be checked out before the patch below can read imconfig.h. Without this the
+# build fails on a missing-header error that gives no hint the submodule is the cause.
+if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/imgui/imgui.h")
+    message(FATAL_ERROR
+        "The imgui submodule is empty. Run:\n"
+        "    git submodule update --init --recursive\n"
+        "(or clone with --recursive) and re-run cmake.")
+endif()
 
 # Uncomment ImDrawIdx line in imgui.h
 set(IMGUI_H_PATH "${CMAKE_CURRENT_SOURCE_DIR}/imgui/imconfig.h")

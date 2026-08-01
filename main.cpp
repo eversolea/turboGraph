@@ -282,7 +282,7 @@ static void PrintUsage(const char* exeName)
 // Returns false if the app should exit (help requested or bad arguments).
 static bool ParseArgs(int argc, char** argv, AppConfig& cfg)
 {
-    const char* exeName = (argc > 0 && argv[0]) ? argv[0] : "MyImGuiProject.exe";
+    const char* exeName = (argc > 0 && argv[0]) ? argv[0] : "turboGraph.exe";
 
     for (int i = 1; i < argc; ++i) {
         const char* arg = argv[i];
