@@ -210,10 +210,9 @@ float GetGPU_VRAM_GB() {
 // Safety check: Warn if tile count will likely exceed available memory
 // Always returns success - actual enforcement happens at runtime in GetTile()
 // graphHeapGB: the non-tile heap this graph occupies (data model, layout maps, node view cache, edge
-// render cache, spatial buckets). Reserved off the top before any tile is priced. It is charged to the
-// same physical RAM as the tiles but was ignored entirely, which is why free RAM could end up ~2 GB from
-// the ceiling with the tile count correctly capped. Measured ~1.4 KB/node plus ~341 B/edge, so at 600k
-// nodes / 3M edges it is ~2.2 GB - most of a 3 GB safety margin, spent before the first tile.
+// cache, spatial buckets). It competes with tiles for the same physical RAM, so it is reserved off the
+// top before any tile is priced. Roughly 1.4 KB/node plus 149 B/edge, i.e. ~1.2 GB at 600k nodes /
+// 3M edges - a large fraction of the safety margin, spent before the first tile exists.
 int CheckTileSafety(int width, int height, const char* context = "layout", const float SAFETY_MARGIN_GB = 3.0f,
                     float graphHeapGB = 0.0f) {
     static float systemRAM_GB = GetSystemRAM_GB();
@@ -636,9 +635,10 @@ int main(int argc, char** argv)
 
             // Heap the graph's own structures occupy, reserved before tiles are priced. Read from the
             // built model rather than predicted, so it's exact for every dataset and not just the grid.
-            // Coefficients measured by instrumented working-set deltas: ~1448 B/node for the node view
-            // cache plus spatial buckets, ~341 B/edge for the edge render cache (dominated by
-            // GPUConnectionData's fixed 32-point control array at 288 B).
+            // ~1448 B/node for the node view cache plus spatial buckets. The edge term is a conservative
+            // upper bound: a CachedEdge is 120 B (dominated by GPUConnectionData's fixed 8-point control
+            // array) plus its edgeIndexByNode_ entry, so 341 over-reserves. Erring high here costs tiles
+            // but keeps the estimate on the safe side of the RAM ceiling.
             float graphHeapGB = (float)(((double)dataModel->GetNodes().size() * 1448.0
                                        + (double)dataModel->GetConnections().size() * 341.0) / 1073741824.0);
 
