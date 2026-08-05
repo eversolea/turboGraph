@@ -98,6 +98,7 @@ cmake --build build --config Release
 | `--nodes N` | Node count for `--data grid`. Omit to auto-size to available memory |
 | `--gpu on\|off` | GPU rendering (default `on`) |
 | `--curve 0..3` | Edge shape: 0 = bezier direct, 1 = polyline, 2 = Catmull-Rom, 3 = bezier chain |
+| `--commit-overrun GB` | Let the tile budget exceed free RAM by `GB`, backed by the pagefile (default `0`) |
 | `--debug` | Verbose memory/profiling output |
 | `--help` | Show usage |
 
@@ -105,6 +106,20 @@ Start here to see it working at scale — this auto-sizes the graph to your mach
 
 ```bash
 ./build/Release/turboGraph.exe --data grid
+```
+
+By default the tile cache is sized to fit in physical RAM, so no tile ever *needs* to be paged out.
+`--commit-overrun` trades that guarantee for a higher tile ceiling, which keeps more of a large graph
+rendered instead of leaving distant tiles blank.
+
+> **Warning:** this can hang your whole machine for some time, not just this app. Be careful using it with 500k+ 
+> nodes. The extra tiles this enables are pagefile-backed, so Windows has to grow the pagefile mid-render — 
+> a synchronous disk operation that saturates the disk and > leaves the entire system unresponsive, mouse included,
+> for as long as it takes. Program recovery is not guaranteed: When commit-overrun is set at 4 on a high-RAM machine 
+> with a large graph (600k+ nodes) the usual outcome is a hang followed by the app being killed. 
+
+```bash
+./build/Release/turboGraph.exe --data grid --commit-overrun 4
 ```
 
 **Controls:** right-drag to pan, mouse wheel to zoom, left-drag to move nodes.

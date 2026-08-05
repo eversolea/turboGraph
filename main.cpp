@@ -159,6 +159,13 @@ float GetEffectiveCommit_GB() {
 float TilePhysicalCostGB();  // defined with the tile budget model below
 float TileVRAMCreditGB();    // ditto - tile bytes the card absorbs, applied once to the whole set
 
+// How far the tile set's commit may exceed physical RAM, i.e. how much of it may be pagefile-backed by
+// design. Zero: the set is sized to fit in RAM, leaving the pagefile as spillover Windows may use rather
+// than budget spent in advance. Raising it buys tiles (~+35k grid nodes per 2 GB on a 32 GB machine) but not
+// tiles you can rely on: Windows picks what gets paged out, so a paged tile makes a pan block on disk I/O.
+// Set by --commit-overrun; see PrintUsage for the user-facing warning.
+float gCommitOverrunGB = 0.0f;
+
 
 //Memory Enforcer
 // Returns true if memory is within safe limits, false if critically high
@@ -376,8 +383,9 @@ float TilePhysicalCostGB() {
 // Two coefficients, because the cost genuinely has both terms and the ratio between them is not fixed:
 //   per node - data model 730 B, node view cache 1419 B (NodeView + its per-port allocations),
 //              layout maps 97 B, node buckets 29 B.
-//   per edge - edge render cache 341 B, dominated by GPUConnectionData's fixed 32-point control array
-//              (288 B) plus the route bbox, resolved ids and the edgeIndexByNode_ entry.
+//   per edge - edge render cache 93 B: a 48 B CachedEdge, its polyline in edgePointPool_ (16 B for the
+//              straight 2-point edges the grid generates) and the edgeIndexByNode_ entry. Deeper routes
+//              add 8 B per extra waypoint, so this term is a floor for layered datasets.
 //
 // Measured, not derived: instrumented working-set deltas around each build stage on this machine.
 // The model was fitted at 650k nodes / 3.25M edges (2.410 GB) and checked at 200k / 1.0M (predicts
@@ -395,7 +403,7 @@ const int kGridEdgesPerNode = 5;
 
 const float kGraphHeapEagerBytesPerNode = 827.0f;    // data model 730 + layout maps 97
 const float kGraphHeapLazyBytesPerNode  = 1448.0f;   // node view cache 1419 + node buckets 29
-const float kGraphHeapLazyBytesPerEdge  = 341.0f;    // edge render cache (GPUConnectionData 288 + bbox/ids/index)
+const float kGraphHeapLazyBytesPerEdge  = 93.0f;     // edge render cache (CachedEdge 48 + points 16 + index)
 
 // Heap still to be allocated once the layout exists: the caches the first bake builds.
 float GraphHeapLazyGB(long long nodes, long long edges) {
@@ -437,14 +445,28 @@ int TileBudgetForMemory(float safetyMarginGB, float graphHeapGB = 0.0f) {
     // the card absorbs, so the credit is added ONCE here rather than discounted from every tile.
     int byPhysical = (int)((usableRAM + TileVRAMCreditGB()) / TilePhysicalCostGB());
 
-    // Commit, counting pagefile growth room - see GetEffectiveCommit_GB() for why the instantaneous
-    // reading must not be used here. No safety margin is subtracted: the margin exists to keep the OS off
-    // the RAM cliff, and commit has no equivalent cliff (running short makes Windows grow the pagefile,
-    // not kill the process). kDiskReserveGB already holds back the disk this would grow into, so taking
-    // the RAM margin out again here would double-charge and is what pinned the cap below the old budget.
-    float usableCommit = GetEffectiveCommit_GB() - graphHeapGB;
-    if (usableCommit < 0.0f) usableCommit = 0.0f;
-    int byCommit = (int)(usableCommit / TileCache::TileSizeGB());
+    // Commit gets TWO ceilings, both applied, because it can run out for two unrelated reasons:
+    //
+    //   free RAM    - the same reading as above but WITHOUT the VRAM credit, since commit gets no credit for
+    //                 residency: a tile living on the card still holds the commit for its system-memory
+    //                 copy. This is what keeps the tile set from REQUIRING pagefile backing - the commit a
+    //                 budget can't cover in RAM has to be paged, and Windows grows a system-managed
+    //                 pagefile synchronously to provide it, which stalls the process hard (gCommitOverrunGB
+    //                 relaxes this deliberately).
+    //   commit limit - the actual ceiling, for the opposite case: a small pagefile on a nearly full disk,
+    //                 where commit binds before RAM does.
+    //
+    // Free RAM is usually the tighter of the two. The commit limit only binds with little free disk, since
+    // pagefile growth room counts toward it (see GetEffectiveCommit_GB).
+    float usableCommitRAM = (GetSystemRAM_GB() - GetUsedPhysicalRAM_GB()) - safetyMarginGB - graphHeapGB
+                          + gCommitOverrunGB;
+    if (usableCommitRAM < 0.0f) usableCommitRAM = 0.0f;
+    int byCommit = (int)(usableCommitRAM / TileCache::TileSizeGB());
+
+    float growthRoom = GetEffectiveCommit_GB() - graphHeapGB;
+    if (growthRoom < 0.0f) growthRoom = 0.0f;
+    int byCommitLimit = (int)(growthRoom / TileCache::TileSizeGB());
+    if (byCommitLimit < byCommit) byCommit = byCommitLimit;
 
     return byPhysical < byCommit ? byPhysical : byCommit;
 }
@@ -568,7 +590,11 @@ int CheckTileSafety(int width, int height, const char* context = "layout", const
            " (half of %.1f GB detected)\n",
            TilePhysicalCostGB(), TILE_SIZE_GB, TileVRAMCreditGB(), gpuVRAM_GB);
     int tilesByRAM = (int)((ImMax(usableRAM_GB, 0.0f) + TileVRAMCreditGB()) / TilePhysicalCostGB());
-    int tilesByCommit = (int)(ImMax(availCommit_GB, 0.0f) / TILE_SIZE_GB);
+    // Commit is bounded by free RAM as well as by the commit limit, and gets no VRAM credit - mirror
+    // TileBudgetForMemory() exactly, or this line reports a limit the budget beside it doesn't use.
+    int tilesByCommit = (int)(ImMax(usableRAM_GB + gCommitOverrunGB, 0.0f) / TILE_SIZE_GB);
+    int tilesByCommitLimit = (int)(ImMax(availCommit_GB, 0.0f) / TILE_SIZE_GB);
+    if (tilesByCommitLimit < tilesByCommit) tilesByCommit = tilesByCommitLimit;
     printf("Estimated max tiles: ~%d tiles (RAM allows %d, commit allows %d - %s is binding)\n",
            estimatedMaxTiles, tilesByRAM, tilesByCommit,
            tilesByRAM <= tilesByCommit ? "RAM" : "commit");
@@ -607,6 +633,7 @@ struct AppConfig {
     int  gridNodeCount = 300000;      // --nodes N (only used when --data grid)
     bool gridNodeCountExplicit = false;  // true if --nodes was passed (auto-sizing is skipped then)
     bool debug = false;               // --debug: verbose prints, profiling, layout detail dumps
+    float commitOverrunGB = 0.0f;     // --commit-overrun GB (see gCommitOverrunGB)
 };
 
 static void PrintUsage(const char* exe) {
@@ -615,6 +642,12 @@ static void PrintUsage(const char* exe) {
     printf("  --curve 0..3            Edge curve type: 0=BezierDirect 1=Polyline 2=CatmullRom 3=BezierChain (default 2)\n");
     printf("  --data <name>           Dataset: test | large | wide | longedge | grid (default: large) \n");
     printf("  --nodes N               Node count for --data grid (default: generates as many nodes that reasonably render with available ram/vram)\n");
+    printf("  --commit-overrun GB     Let the tile budget exceed free RAM by GB, backed by the pagefile\n");
+    printf("                          (default 0 = tiles must fit in RAM). Raises the tile ceiling, so\n");
+    printf("                          more of a large graph can be rendered.\n");
+    printf("                            *** WARNING: >0 CAN HANG YOUR ENTIRE MACHINE FOR SOME TIME.\n");
+    printf("                            System-wide hang and application crashes observed at 500k+ graphs\n");
+    printf("                            on systems with large enough RAM capacity to handle them.***\n");
     printf("  --debug                 Enable verbose debug output + profiling (default off)\n");
     printf("  --help                  Show this help and exit\n");
 }
@@ -659,6 +692,12 @@ static bool ParseArgs(int argc, char** argv, AppConfig& cfg) {
             cfg.gridNodeCount = n;
             cfg.gridNodeCountExplicit = true;
         }
+        else if (a == "--commit-overrun") {
+            const char* v = next("--commit-overrun"); if (!v) return false;
+            float gb = (float)atof(v);
+            if (gb < 0.0f) { printf("Error: --commit-overrun expects GB >= 0 (got '%s')\n", v); return false; }
+            cfg.commitOverrunGB = gb;
+        }
         else { printf("Error: unknown argument '%s'\n", a.c_str()); PrintUsage(argv[0]); return false; }
     }
     return true;
@@ -679,6 +718,15 @@ int main(int argc, char** argv)
     if (!ParseArgs(argc, argv, cfg))
         return 0;  // --help or a parse error already printed a message
     gDebugEnabled = cfg.debug;
+    gCommitOverrunGB = cfg.commitOverrunGB;
+    if (gCommitOverrunGB > 0.0f) {
+        printf("\n*** --commit-overrun %.1f GB: the tile budget may exceed free RAM by that much, backed by\n"
+               "    the pagefile. THIS CAN HANG THE WHOLE MACHINE, not just this app: growing the pagefile\n"
+               "    mid-render saturates the disk and freezes the entire system, mouse included, until it\n"
+               "    finishes. On a large graph that usually ends in a hang and then a crash, and may need a\n"
+               "    hard reset. Re-run with 0 (or omit the flag) to size tiles to fit in RAM. ***\n\n",
+               gCommitOverrunGB);
+    }
 
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER | SDL_INIT_GAMECONTROLLER) != 0)
     {

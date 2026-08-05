@@ -10,7 +10,7 @@
 #include <functional>
 #include "DataModel.h"
 #include "LayoutEngine.h"
-#include "GPURenderer.h"  // GPUConnectionData must be a complete type: CachedEdge stores one by value
+#include "GPURenderer.h"  // GPUConnectionData / MAX_EDGE_POINTS for the per-tile edge upload
 
 // Forward declarations
 struct Tile;
@@ -624,13 +624,26 @@ namespace ImGui
 		// the per-tile transform). Doing it per tile meant ~1M edges x ~75 tiles = tens of millions of
 		// heavy iterations per bake. Now each tile just runs the cheap bbox cull over this cache.
 		// Rebuilt lazily when connectionCacheValid_ is false (same trigger as BuildConnectionCache).
+		//
+		// Polylines are VARIABLE-LENGTH, held in one shared pool. The GPU struct must be fixed-size (it
+		// mirrors a GLSL struct) but the cache needn't be, and most edges are 2-point straight lines, so an
+		// inline MAX_EDGE_POINTS array would be mostly padding: 312 B vs 64 B per straight edge, which at
+		// millions of edges outweighs the tiles it feeds. GPUConnectionData is materialized only in the
+		// per-tile scratch buffer (tileConnScratch_), which holds one tile's edges rather than all of them.
+		std::vector<ImVec2> edgePointPool_;  // all polylines, back to back; CachedEdge indexes into this
 		struct CachedEdge {
-			GPUConnectionData conn;    // ready-to-upload polyline (world space)
+			uint32_t pointOffset = 0;  // start of this edge's points in edgePointPool_
+			uint32_t numPoints = 0;    // points at that offset (0 = unroutable, and no slot allocated yet)
+			uint32_t color = 0;
+			float    thickness = 0.0f;
 			ImVec2 bbMin, bbMax;       // world-space route bbox (already padded for the GPU control-point bow)
 			int    srcNodeId, dstNodeId;  // resolved (post-substitution) ids, for the per-tile animation hole-punch
 			int    srcPort, dstPort;   // resolved port indices (needed to re-resolve endpoints on an incremental drag)
 		};
 		std::vector<CachedEdge> edgeRenderCache_;
+		// Fill a fixed-size GPU struct from a cached edge, subsampling if the polyline is longer than the
+		// shader's control-point array. Called per tile for the edges that tile actually draws.
+		void FillGPUConnection(const CachedEdge& ce, GPUConnectionData& out) const;
 		// Index: resolved node id -> indices into edgeRenderCache_ of every edge touching it. Lets a node
 		// drag re-resolve ONLY that node's handful of edges instead of rebuilding all ~1M (the drag hot path).
 		std::map<int, std::vector<int>> edgeIndexByNode_;
@@ -683,7 +696,7 @@ namespace ImGui
 
 		// Full rebuild: populates edgeRenderCache_ + edgeIndexByNode_ from the layout.
 		void BuildEdgeRenderCache();
-		void ResolveEdgeGeometry(CachedEdge& ce);  // recompute one edge's conn+bbox from CURRENT positions
+		void ResolveEdgeGeometry(CachedEdge& ce);  // recompute one edge's polyline+bbox from CURRENT positions
 		// Incremental update: re-resolve just the edges touching the given (moved) nodes. Called on drag so
 		// edges follow without the full-graph rebuild that tanked drag FPS. No-op if the cache isn't built.
 		void RefreshEdgeGeometryForNodes(const std::vector<int>& movedNodeIds);

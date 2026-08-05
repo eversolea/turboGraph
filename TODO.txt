@@ -1,21 +1,21 @@
 High priority:
-Improve curve rednering anti-aliasing (evaluate true math cruve per-pixel for edge in fragment shader)
-Add edge selection + shape text overlay
-Separate shader buffer setup code into separate functions (Draw Node, DrawCircle, DrawEdge) like DrawText is
-GPU and CPU rendering use totally different code paths to do the same thing with just rendering being different. Is there a way to abstract this?
+-Improve curve rednering anti-aliasing (evaluate true math cruve per-pixel for edge in fragment shader)
+-Add edge selection + shape text overlay
+-Separate shader buffer setup code into separate functions (Draw Node, DrawCircle, DrawEdge) like DrawText is
+-GPU and CPU rendering use totally different code paths to do the same thing with just rendering being different. Is there a way to abstract this?
+-Add mipmapping so that zoom-out is less stuttery at large FBO tile counts
 
 Medium priority:
-Refactor Shader loading so there is less duplicate and boilerplate code for each shader
-If list of GL function pointers get too crazy, use GLUT
-Once we have a real backend, will need to refactor where we are using datamodel directly and instead save data we get from the backend api
+-Refactor Shader loading so there is less duplicate and boilerplate code for each shader
+-If list of GL function pointers get too crazy, use GLUT
+-Once we have a real backend, will need to refactor where we are using datamodel directly and instead save data we get from the backend api
 
 Low priority:
-Do we want this to work on Linux? If so pull out the RAM memory safety code since Linux works much better when RAM gets closer to limit than windows
+-Do we want this to work on Linux? If so pull out the RAM memory safety code since Linux works much better when RAM gets closer to limit than windows
 
 Known bugs:
-Known Bug: Node runaway when expanding multiple nearby subgraphs
-When expanding/collapsing a new subgraphs while sph sim is still running, undefined behavior may occur
-
+-When expanding/collapsing a new subgraphs while sph sim is still running, undefined behavior may occur
+-Node runaway when expanding multiple nearby subgraphs
   Symptom: When several subgraphs that are close together are expanded at the same time, a few nodes get flung far from the rest of
   the graph (typically in the −Y direction) and take a long time to settle, leaving them stranded well outside the layout. A hard
   safety clamp (maxHomeDistance_, 2500px) prevents them from drifting infinitely, but they can still end up noticeably far out.

@@ -337,7 +337,7 @@ namespace ImGui
 	// and the incremental drag refresh share.
 	void GraphView::ResolveEdgeGeometry(CachedEdge& ce) {
 		std::vector<ImVec2> routePoints = layoutEngine->GetEdgeRoutePoints(ce.srcNodeId, ce.dstNodeId);
-		if (routePoints.size() < 2) { ce.conn.numPoints = 0; return; }
+		if (routePoints.size() < 2) { ce.numPoints = 0; return; }
 
 		// Snap endpoints to the real port connectors (read straight from the NodeViews - no map).
 		auto srcIt = nodeViewCache_.find(ce.srcNodeId);
@@ -362,38 +362,58 @@ namespace ImGui
 		ce.bbMin = ImVec2(bbMin.x - kEdgeCullMargin, bbMin.y - kEdgeCullMargin);
 		ce.bbMax = ImVec2(bbMax.x + kEdgeCullMargin, bbMax.y + kEdgeCullMargin);
 
-		// Pack control points into the fixed-size GPU polyline. A deep edge accrues one dummy waypoint
-		// per crossed layer and can exceed the cap; never truncate (that strands the far endpoint) -
-		// keep the exact endpoints and evenly subsample the interior.
-		GPUConnectionData& gpuConn = ce.conn;
-		gpuConn = GPUConnectionData{};
-		size_t numPointsToCopy;
-		if (routePoints.size() <= (size_t)MAX_EDGE_POINTS) {
-			numPointsToCopy = routePoints.size();
-			for (size_t i = 0; i < numPointsToCopy; i++)
-				gpuConn.controlPoints[i] = routePoints[i];
+		// Store the polyline in the shared pool. An edge keeps its slot across re-resolves (a drag moves
+		// points but can't change the route's point COUNT, since that's set by the layers it crosses), so
+		// the incremental drag path writes in place and the pool never grows during a drag. Only a first
+		// resolve, or the rare count change, appends - the stale slot is then abandoned, which BuildEdge-
+		// RenderCache's full rebuild reclaims.
+		if (ce.numPoints != (uint32_t)routePoints.size()) {
+			ce.pointOffset = (uint32_t)edgePointPool_.size();
+			ce.numPoints = (uint32_t)routePoints.size();
+			edgePointPool_.resize(ce.pointOffset + ce.numPoints);
+		}
+		for (uint32_t i = 0; i < ce.numPoints; i++)
+			edgePointPool_[ce.pointOffset + i] = routePoints[i];
+
+		ce.color = ImGui::ColorConvertFloat4ToU32(ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
+		ce.thickness = 2.0f;  // world-space width; the shader scales by zoom
+	}
+
+	// Copy a cached polyline into the fixed-size struct the shaders read. A deep edge accrues one dummy
+	// waypoint per crossed layer and can exceed the cap; never truncate (that strands the far endpoint) -
+	// keep the exact endpoints and evenly subsample the interior.
+	void GraphView::FillGPUConnection(const CachedEdge& ce, GPUConnectionData& out) const {
+		out = GPUConnectionData{};
+		const ImVec2* pts = &edgePointPool_[ce.pointOffset];
+		if (ce.numPoints <= (uint32_t)MAX_EDGE_POINTS) {
+			for (uint32_t i = 0; i < ce.numPoints; i++)
+				out.controlPoints[i] = pts[i];
+			out.numPoints = ce.numPoints;
 		} else {
-			numPointsToCopy = MAX_EDGE_POINTS;
-			const size_t last = routePoints.size() - 1;
-			gpuConn.controlPoints[0] = routePoints[0];
-			gpuConn.controlPoints[MAX_EDGE_POINTS - 1] = routePoints[last];
+			const size_t last = ce.numPoints - 1;
+			out.controlPoints[0] = pts[0];
+			out.controlPoints[MAX_EDGE_POINTS - 1] = pts[last];
 			for (int i = 1; i < MAX_EDGE_POINTS - 1; i++) {
 				float t = (float)i / (float)(MAX_EDGE_POINTS - 1);
 				size_t srcIdx = (size_t)(t * (float)last + 0.5f);
 				if (srcIdx == 0) srcIdx = 1;
 				if (srcIdx >= last) srcIdx = last - 1;
-				gpuConn.controlPoints[i] = routePoints[srcIdx];
+				out.controlPoints[i] = pts[srcIdx];
 			}
+			out.numPoints = MAX_EDGE_POINTS;
 		}
-		gpuConn.numPoints = static_cast<uint32_t>(numPointsToCopy);
-		gpuConn.color = ImGui::ColorConvertFloat4ToU32(ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
-		gpuConn.thickness = 2.0f;  // world-space width; the shader scales by zoom
+		out.color = ce.color;
+		out.thickness = ce.thickness;
 	}
 
 	void GraphView::BuildEdgeRenderCache() {
 		edgeRenderCache_.clear();
 		edgeIndexByNode_.clear();
 		edgeRenderCache_.reserve(dataModel->GetConnections().size());
+		// Reclaims any slots abandoned by point-count changes since the last full build.
+		edgePointPool_.clear();
+		// Most edges are straight (2 points); deeper routes just grow the pool from here.
+		edgePointPool_.reserve(dataModel->GetConnections().size() * 2);
 
 		for (const auto& conn : dataModel->GetConnections()) {
 			int srcNodeId = conn.sourceNodeId;
@@ -422,7 +442,7 @@ namespace ImGui
 			ce.srcNodeId = srcNodeId; ce.dstNodeId = dstNodeId;
 			ce.srcPort = srcPort;     ce.dstPort = dstPort;
 			ResolveEdgeGeometry(ce);
-			if (ce.conn.numPoints < 2) continue;  // unroutable (missing endpoints) - drop it
+			if (ce.numPoints < 2) continue;  // unroutable (missing endpoints) - drop it
 
 			int idx = (int)edgeRenderCache_.size();
 			edgeRenderCache_.push_back(ce);
@@ -980,7 +1000,9 @@ namespace ImGui
 			if (use_culling && !culling_rect_.Overlaps(ImRect(ce.bbMin, ce.bbMax)))
 				return;
 
-			gpuConnections.push_back(ce.conn);
+			// Expand to the fixed-size GPU struct here, for this tile's edges only (see edgePointPool_).
+			gpuConnections.emplace_back();
+			FillGPUConnection(ce, gpuConnections.back());
 		};
 		for (int edgeIdx : tileEdgeIdxs) {
 			// Drawn by the override pass below (its bucket entry is at the pre-drag position).
