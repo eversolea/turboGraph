@@ -216,6 +216,13 @@ large graph — prefer a region.
 
 ---
 
+## Known bugs
+
+Biggest one is graphs with ~1,000,000 nodes stalls the program with no observable bottlenecks (on 64GB RAM, RTX 3060). Some kind of limit seems to have been reached.
+Another bug listed in todo.txt. Undiscovered bugs likely exists as this is a Proof-of-Concept.
+
+---
+
 ## Project structure
 
 ```

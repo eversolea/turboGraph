@@ -1,4 +1,5 @@
 High priority:
+-Figure out why graphs w/ 1,000,000+ nodes have horrible performance with no observed RAM bottleneck (no page-file writes either)
 -Improve curve rednering anti-aliasing (evaluate true math cruve per-pixel for edge in fragment shader)
 -Add edge selection + shape text overlay
 -Separate shader buffer setup code into separate functions (Draw Node, DrawCircle, DrawEdge) like DrawText is
@@ -14,6 +15,7 @@ Low priority:
 -Do we want this to work on Linux? If so pull out the RAM memory safety code since Linux works much better when RAM gets closer to limit than windows
 
 Known bugs:
+-Weird behavior when no observable bottleneck at 1 million nodes 
 -When expanding/collapsing a new subgraphs while sph sim is still running, undefined behavior may occur
 -Node runaway when expanding multiple nearby subgraphs
   Symptom: When several subgraphs that are close together are expanded at the same time, a few nodes get flung far from the rest of

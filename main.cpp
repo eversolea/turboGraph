@@ -643,11 +643,8 @@ static void PrintUsage(const char* exe) {
     printf("  --data <name>           Dataset: test | large | wide | longedge | grid (default: large) \n");
     printf("  --nodes N               Node count for --data grid (default: generates as many nodes that reasonably render with available ram/vram)\n");
     printf("  --commit-overrun GB     Let the tile budget exceed free RAM by GB, backed by the pagefile\n");
-    printf("                          (default 0 = tiles must fit in RAM). Raises the tile ceiling, so\n");
-    printf("                          more of a large graph can be rendered.\n");
-    printf("                            *** WARNING: >0 CAN HANG YOUR ENTIRE MACHINE FOR SOME TIME.\n");
-    printf("                            System-wide hang and application crashes observed at 500k+ graphs\n");
-    printf("                            on systems with large enough RAM capacity to handle them.***\n");
+    printf("                          (default 0 = tiles must fit in RAM). Raises the tile ceiling, so more\n");
+    printf("                          of a large graph can be rendered. Setting will prompt confirmation\n");
     printf("  --debug                 Enable verbose debug output + profiling (default off)\n");
     printf("  --help                  Show this help and exit\n");
 }
@@ -719,13 +716,28 @@ int main(int argc, char** argv)
         return 0;  // --help or a parse error already printed a message
     gDebugEnabled = cfg.debug;
     gCommitOverrunGB = cfg.commitOverrunGB;
+
+    // Any overrun is opt-in per run, not just per command line: the failure mode is system-wide rather
+    // than confined to this process, so it shouldn't be reachable by a typo or a copied command line.
     if (gCommitOverrunGB > 0.0f) {
-        printf("\n*** --commit-overrun %.1f GB: the tile budget may exceed free RAM by that much, backed by\n"
-               "    the pagefile. THIS CAN HANG THE WHOLE MACHINE, not just this app: growing the pagefile\n"
-               "    mid-render saturates the disk and freezes the entire system, mouse included, until it\n"
-               "    finishes. On a large graph that usually ends in a hang and then a crash, and may need a\n"
-               "    hard reset. Re-run with 0 (or omit the flag) to size tiles to fit in RAM. ***\n\n",
-               gCommitOverrunGB);
+        printf("\n*** WARNING: --commit-overrun %.1f GB CAN HANG YOUR ENTIRE MACHINE FOR SOME TIME. ***\n"
+               "    System-wide hangs and application crashes have been observed at 500k+ node graphs on\n"
+               "    systems with large enough RAM capacity to handle them.\n"
+               "    The tile budget may exceed free RAM by %.1f GB, backed by the pagefile; Windows grows\n"
+               "    the pagefile mid-render, which saturates the disk and freezes everything until it\n"
+               "    finishes. Omit the flag (or pass 0) to keep tiles inside physical RAM.\n\n"
+               "Continue with a %.1f GB overrun? [y/N] ",
+               gCommitOverrunGB, gCommitOverrunGB, gCommitOverrunGB);
+
+        // EOF (piped/redirected stdin, or a closed console) counts as "no" rather than blocking forever:
+        // an unattended run must not sit on a prompt, and must not opt itself in either.
+        int c = getchar();
+        if (c != 'y' && c != 'Y') {
+            printf("\nAborted. Re-run without --commit-overrun to size the tile budget to fit in RAM.\n");
+            return 0;
+        }
+        while (c != '\n' && c != EOF) c = getchar();  // drop the rest of the line
+        printf("\nProceeding with a %.1f GB commit overrun.\n\n", gCommitOverrunGB);
     }
 
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER | SDL_INIT_GAMECONTROLLER) != 0)
