@@ -72,7 +72,9 @@ bool GPURenderer::Initialize() {
     glGetIntegerv(GL_MINOR_VERSION, &minor);
 
     if (major < 4 || (major == 4 && minor < 3)) {
-        printf("ERROR: GPU Renderer requires OpenGL 4.3+ (found %d.%d)\n", major, minor);
+        printf("ERROR: GPU Renderer requires OpenGL 4.3+ (got a %d.%d context)\n", major, minor);
+        printf("       Check the renderer string logged at startup - on a hybrid-graphics laptop this\n");
+        printf("       usually means the app ran on the integrated GPU.\n");
         return false;
     }
 
