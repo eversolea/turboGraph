@@ -38,6 +38,15 @@ bool gDebugEnabled = false;
 #ifdef _WIN32
 #include <psapi.h>
 #pragma comment(lib, "psapi.lib")
+
+// Request the discrete GPU on hybrid-graphics laptops - Windows otherwise defaults an unrecognized
+// .exe to the iGPU, whose Intel driver gives a strict GL 3.0 context and no compute shaders. Both
+// vendors' drivers look these up by name at process start, so they must stay exported.
+// (DWORD spelled as unsigned long so this doesn't depend on windows.h being included first.)
+extern "C" {
+    __declspec(dllexport) unsigned long NvOptimusEnablement = 0x00000001;
+    __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+}
 #endif
 
 // Calculate bounding box of all nodes
@@ -677,50 +686,65 @@ int main(int argc, char** argv)
         return -1;
     }
 
-    // Decide GL+GLSL versions
+    // Decide GL+GLSL versions. Ask for 4.3 first (compute shaders), then fall back to 3.0.
 #if defined(IMGUI_IMPL_OPENGL_ES2)
-    // GL ES 2.0 + GLSL 100
-    const char* glsl_version = "#version 100";
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, 0);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+    struct { int major, minor; const char* glsl; } tries[] = { {2, 0, "#version 100"} };
+    const int gl_profile = SDL_GL_CONTEXT_PROFILE_ES;
+    const int gl_flags = 0;
 #elif defined(__APPLE__)
-    // GL 3.2 Core + GLSL 150
-    const char* glsl_version = "#version 150";
-    SDL_GL_SetAttribute(
-        SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG); // Always required on Mac
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
+    // Apple caps desktop GL at 4.1, so 4.3 is never available.
+    struct { int major, minor; const char* glsl; } tries[] = { {3, 2, "#version 150"} };
+    const int gl_profile = SDL_GL_CONTEXT_PROFILE_CORE;
+    const int gl_flags = SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG;  // Always required on Mac
 #else
-    // GL 3.0 + GLSL 130
-    const char* glsl_version = "#version 130";
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, 0);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
+    struct { int major, minor; const char* glsl; } tries[] = { {4, 3, "#version 150"},
+                                                              {3, 0, "#version 130"} };
+    const int gl_profile = SDL_GL_CONTEXT_PROFILE_CORE;
+    const int gl_flags = 0;
 #endif
 
-    // Create window with graphics context
-    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
-    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
-    SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
-
     //MSAA works on the window, not on the FBO's. So not turning on MSAA here.
-    
     SDL_WindowFlags window_flags =
         (SDL_WindowFlags)(SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
-    SDL_Window* window = SDL_CreateWindow(
-        "Dear ImGui SDL2+OpenGL3 example",
-        SDL_WINDOWPOS_CENTERED,
-        SDL_WINDOWPOS_CENTERED,
-        1280,
-        720,
-        window_flags);
-    SDL_GLContext gl_context = SDL_GL_CreateContext(window);
+    SDL_Window* window = nullptr;
+    SDL_GLContext gl_context = nullptr;
+    const char* glsl_version = nullptr;
+
+    // SDL keeps the failed attempt's pixel format on the window, so recreate the window each try.
+    for (int i = 0; i < (int)(sizeof(tries) / sizeof(tries[0])) && !gl_context; i++) {
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, gl_flags);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, gl_profile);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, tries[i].major);
+        SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, tries[i].minor);
+        SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+        SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
+        SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 8);
+
+        window = SDL_CreateWindow("Dear ImGui SDL2+OpenGL3 example", SDL_WINDOWPOS_CENTERED,
+                                  SDL_WINDOWPOS_CENTERED, 1280, 720, window_flags);
+        if (window) {
+            gl_context = SDL_GL_CreateContext(window);
+            if (gl_context) { glsl_version = tries[i].glsl; break; }
+            SDL_DestroyWindow(window);
+            window = nullptr;
+        }
+        printf("GL %d.%d context unavailable (%s)\n", tries[i].major, tries[i].minor, SDL_GetError());
+    }
+    if (!gl_context) {
+        printf("Error: could not create an OpenGL context: %s\n", SDL_GetError());
+        return -1;
+    }
+
     SDL_GL_MakeCurrent(window, gl_context);
     SDL_GL_SetSwapInterval(1); // Enable vsync (disable for fps testing)
+
+    // Log the GPU we landed on: distinguishes "driver too old" from "Windows ran us on the iGPU".
+    GLint glMajor = 0, glMinor = 0;
+    glGetIntegerv(GL_MAJOR_VERSION, &glMajor);
+    glGetIntegerv(GL_MINOR_VERSION, &glMinor);
+    printf("OpenGL %d.%d | %s | %s\n", glMajor, glMinor,
+           glGetString(GL_RENDERER) ? (const char*)glGetString(GL_RENDERER) : "(unknown renderer)",
+           glGetString(GL_VERSION) ? (const char*)glGetString(GL_VERSION) : "(unknown version)");
 
     // Setup Dear ImGui context
     IMGUI_CHECKVERSION();
@@ -928,7 +952,9 @@ int main(int argc, char** argv)
             graphView.SetLayoutengine(layoutEngine);
 
             // Step 3.5: Initialize GPU rendering if enabled
-            if (gpuRenderer.Initialize() && useGPURendering) {
+            // useGPURendering first: short-circuits so --gpu off skips shader compilation entirely
+            // instead of compiling everything and then discarding it.
+            if (useGPURendering && gpuRenderer.Initialize()) {
                 graphView.SetGPURenderer(&gpuRenderer);
                 graphView.SetGPURendering(true);
                 printf("GPU rendering initialized successfully\n");
@@ -945,7 +971,8 @@ int main(int argc, char** argv)
                     graphView.SetGPURendering(false);
                 }
             } else {
-                 printf("GPU rendering unavailable, using CPU path\n");
+                printf(useGPURendering ? "GPU rendering unavailable, using CPU path\n"
+                                       : "GPU rendering disabled (--gpu off), using CPU path\n");
             }
 
             // Step 3.6: Initialize + seed the physics layout simulation from the layout slots.
