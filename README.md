@@ -122,7 +122,7 @@ rendered instead of leaving distant tiles blank.
 ./build/Release/turboGraph.exe --data grid --commit-overrun 4
 ```
 
-**Controls:** right-drag to pan, mouse wheel to zoom, left-drag to move nodes.
+**Controls:** right-drag to pan, mouse wheel to zoom, left-drag to move nodes, shift left-click to expand/collapse nodes
 
 ---
 
